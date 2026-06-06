@@ -75,7 +75,8 @@ For distribution, run `dotnet publish` and point `command` at the built executab
 | `d365_delete_record` | Delete a record by id | `table`, `id` |
 | `d365_list_solutions` | List visible solutions | `unmanagedOnly?` |
 | `d365_export_solution` | Export a solution to a .zip | `uniqueName`, `outputPath`, `managed?` |
-| `d365_publish_all` | Publish all customizations | — |
+| `d365_publish` | Publish specific tables (preferred) | `tables` |
+| `d365_publish_all` | Publish all customizations (fallback) | — |
 
 ## Limitations
 

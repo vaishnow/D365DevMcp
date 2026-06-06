@@ -80,7 +80,7 @@ public static class MetadataTools
         });
     }
 
-    [McpServerTool(Name = "d365_create_column"), Description("Create a column on a table. Supported types: String, Integer, Boolean, DateTime, Decimal, Money. Run d365_publish_all afterward to surface it in the UI. Returns the new column's logical name.")]
+    [McpServerTool(Name = "d365_create_column"), Description("Create a column on a table. Supported types: String, Integer, Boolean, DateTime, Decimal, Money. Run d365_publish for this table afterward to surface it in the UI. Returns the new column's logical name.")]
     public static string CreateColumn(
         ServiceClient client,
         [Description("Logical name of the target table, e.g. 'account'.")] string tableLogicalName,

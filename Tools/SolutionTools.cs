@@ -59,7 +59,27 @@ public static class SolutionTools
         return Json(new { exported = true, uniqueName, managed, path = outputPath, bytes = resp.ExportSolutionFile.Length });
     }
 
-    [McpServerTool(Name = "d365_publish_all"), Description("Publish all customizations in the environment. Run after metadata changes (e.g. d365_create_column) to make them active.")]
+    [McpServerTool(Name = "d365_publish"), Description("Publish specific tables (entities) by logical name. Preferred way to publish after metadata changes (e.g. d365_create_column) — publishes only what changed. Pass one or more comma-separated table logical names.")]
+    public static string Publish(
+        ServiceClient client,
+        [Description("Comma-separated table logical names to publish, e.g. 'account,contact'.")] string tables)
+    {
+        var names = tables.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (names.Length == 0)
+        {
+            throw new ArgumentException("Provide at least one table logical name.");
+        }
+
+        var entitiesXml = string.Concat(names.Select(n => $"<entity>{n}</entity>"));
+        client.Execute(new PublishXmlRequest
+        {
+            ParameterXml = $"<importexportxml><entities>{entitiesXml}</entities></importexportxml>"
+        });
+
+        return Json(new { published = true, tables = names });
+    }
+
+    [McpServerTool(Name = "d365_publish_all"), Description("Publish ALL customizations in the environment. Heavier fallback — prefer d365_publish to publish only the tables you changed.")]
     public static string PublishAll(ServiceClient client)
     {
         client.Execute(new PublishAllXmlRequest());

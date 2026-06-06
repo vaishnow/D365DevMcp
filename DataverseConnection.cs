@@ -43,17 +43,54 @@ internal static class DataverseConnection
                 $"ClientId={Require("DATAVERSE_CLIENT_ID")};" +
                 $"Thumbprint={Require("DATAVERSE_CERT_THUMBPRINT")};",
 
-            // Interactive sign-in. Uses Microsoft's sample dev ClientId/RedirectUri.
-            "oauth" =>
-                $"AuthType=OAuth;Url={url};" +
-                $"Username={Require("DATAVERSE_USERNAME")};" +
-                "ClientId=51f81489-12ee-4a9e-aaae-a2591f45987d;" +
-                "RedirectUri=app://58145B91-0C36-4500-8554-080854F2AC97;" +
-                "LoginPrompt=Auto;",
+            // User account (e.g. an admin). With a password set, signs in
+            // non-interactively; without one, prompts interactively.
+            "oauth" => BuildOAuth(url),
 
             _ => throw new InvalidOperationException(
                 $"Unknown DATAVERSE_AUTH_TYPE '{authType}'. Use ClientSecret, Certificate, or OAuth.")
         };
+    }
+
+    // Uses Microsoft's sample dev ClientId/RedirectUri for the OAuth flow.
+    private static string BuildOAuth(string url)
+    {
+        var connection =
+            $"AuthType=OAuth;Url={url};" +
+            $"Username={Require("DATAVERSE_USERNAME")};" +
+            "ClientId=51f81489-12ee-4a9e-aaae-a2591f45987d;" +
+            "RedirectUri=app://58145B91-0C36-4500-8554-080854F2AC97;";
+
+        var password = Environment.GetEnvironmentVariable("DATAVERSE_PASSWORD");
+        if (!string.IsNullOrWhiteSpace(password))
+        {
+            // Username/password (ROPC). Does NOT work with MFA or conditional access.
+            return connection + $"Password={password};LoginPrompt=Never;";
+        }
+
+        // Interactive sign-in: supports MFA and conditional access. The persisted
+        // token cache means the user completes MFA once, not on every run.
+        return connection +
+            $"TokenCacheStorePath={TokenCachePath()};" +
+            "LoginPrompt=Auto;";
+    }
+
+    private static string TokenCachePath()
+    {
+        var custom = Environment.GetEnvironmentVariable("DATAVERSE_TOKEN_CACHE_PATH");
+        var path = !string.IsNullOrWhiteSpace(custom)
+            ? custom
+            : Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "d365-developers-mcp",
+                "tokencache.bin");
+
+        var directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+        return path;
     }
 
     private static string Require(string name) =>

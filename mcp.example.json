@@ -1,0 +1,15 @@
+{
+  "servers": {
+    "d365-developers": {
+      "type": "stdio",
+      "command": "dotnet",
+      "args": ["run", "--project", "${workspaceFolder}"],
+      "env": {
+        "DATAVERSE_AUTH_TYPE": "ClientSecret",
+        "DATAVERSE_URL": "https://YOURORG.crm.dynamics.com",
+        "DATAVERSE_CLIENT_ID": "00000000-0000-0000-0000-000000000000",
+        "DATAVERSE_CLIENT_SECRET": "your-client-secret"
+      }
+    }
+  }
+}

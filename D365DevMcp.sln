@@ -1,0 +1,25 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 18
+VisualStudioVersion = 18.6.11822.322 stable
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "D365DevMcp", "D365DevMcp.csproj", "{9BC1B99A-1C32-6AE7-03EA-C311BB1C0433}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{9BC1B99A-1C32-6AE7-03EA-C311BB1C0433}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{9BC1B99A-1C32-6AE7-03EA-C311BB1C0433}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{9BC1B99A-1C32-6AE7-03EA-C311BB1C0433}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{9BC1B99A-1C32-6AE7-03EA-C311BB1C0433}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {4AF9AAA0-6EF1-4587-8D30-22F3018A5E00}
+	EndGlobalSection
+EndGlobal

@@ -1,7 +1,12 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
+using System.Globalization;
 using System.Text.Json;
+using System.Xml.Linq;
 using Microsoft.PowerPlatform.Dataverse.Client;
 using Microsoft.Xrm.Sdk;
+using Microsoft.Xrm.Sdk.Messages;
+using Microsoft.Xrm.Sdk.Metadata;
 using Microsoft.Xrm.Sdk.Query;
 using ModelContextProtocol.Server;
 
@@ -10,52 +15,74 @@ namespace D365DevMcp.Tools;
 [McpServerToolType]
 public static class DataTools
 {
-    [McpServerTool(Name = "d365_fetchxml"), Description("Run a FetchXML query and return matching records as JSON. Best for reads with filters, joins, ordering, or aggregates.")]
+    [McpServerTool(Name = "d365_fetchxml"), Description("Run a FetchXML query. Returns at most maxRows records (default 50) unless the query sets its own count/top. While moreRecords is true, call again with the next page.")]
     public static string FetchXml(
         ServiceClient client,
-        [Description("A complete FetchXML query string.")] string fetchXml)
+        [Description("A complete FetchXML query string.")] string fetchXml,
+        [Description("Row cap applied when the query has no count/top of its own. Default 50.")] int maxRows = 50,
+        [Description("1-based page number for paging through results. Default 1.")] int page = 1)
     {
-        var result = client.RetrieveMultiple(new FetchExpression(fetchXml));
+        var doc = XDocument.Parse(fetchXml);
+        var fetch = doc.Root;
+        if (fetch is null || fetch.Name.LocalName != "fetch")
+        {
+            throw new ArgumentException("fetchXml must be a complete query with a <fetch> root element.");
+        }
+
+        var isAggregate = string.Equals(fetch.Attribute("aggregate")?.Value, "true", StringComparison.OrdinalIgnoreCase);
+        if (!isAggregate && fetch.Attribute("top") is null)
+        {
+            if (fetch.Attribute("count") is null)
+            {
+                fetch.SetAttributeValue("count", maxRows);
+            }
+            if (page > 1)
+            {
+                fetch.SetAttributeValue("page", page);
+            }
+        }
+
+        var result = client.RetrieveMultiple(new FetchExpression(doc.ToString(SaveOptions.DisableFormatting)));
         var records = result.Entities.Select(ToDict).ToList();
-        return Json(new { count = records.Count, moreRecords = result.MoreRecords, records });
+        return Json(new { count = records.Count, page, moreRecords = result.MoreRecords, records });
     }
 
-    [McpServerTool(Name = "d365_get_record"), Description("Retrieve a single record by table logical name and id. Optionally limit which columns are returned.")]
+    [McpServerTool(Name = "d365_get_record"), Description("Retrieve a single record by table logical name and id. Prefer passing specific columns — omitting them returns every column on the record.")]
     public static string GetRecord(
         ServiceClient client,
         [Description("Table logical name, e.g. 'account'.")] string table,
         [Description("Record GUID.")] string id,
-        [Description("Optional comma-separated column logical names. Omit to return all columns.")] string? columns = null)
+        [Description("Comma-separated column logical names, e.g. 'name,telephone1'. Omit to return all columns (can be large).")] string? columns = null)
     {
         var columnSet = string.IsNullOrWhiteSpace(columns)
             ? new ColumnSet(true)
             : new ColumnSet(columns.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
 
-        var record = client.Retrieve(table, Guid.Parse(id), columnSet);
+        var record = client.Retrieve(table, ParseId(id), columnSet);
         return Json(ToDict(record));
     }
 
-    [McpServerTool(Name = "d365_create_record"), Description("Create a record. Provide column values as a JSON object of column logical name to value. Returns the new record id. Lookup/option-set columns must be set with simple values; complex typed writes are not supported here.")]
+    [McpServerTool(Name = "d365_create_record"), Description("Create a record. Values are converted to the correct Dataverse types using table metadata. Lookups: pass {\"logicalName\":\"account\",\"id\":\"<guid>\"} (a bare GUID string works when the lookup has a single target table). Option sets: pass the numeric value. Returns the new record id.")]
     public static string CreateRecord(
         ServiceClient client,
         [Description("Table logical name, e.g. 'account'.")] string table,
-        [Description("JSON object of column logical names to values, e.g. {\"name\":\"Contoso\",\"telephone1\":\"555-0100\"}.")] string valuesJson)
+        [Description("JSON object of column logical names to values, e.g. {\"name\":\"Contoso\",\"numberofemployees\":500}.")] string valuesJson)
     {
         var entity = new Entity(table);
-        ApplyValues(entity, valuesJson);
+        ApplyValues(client, entity, valuesJson);
         var id = client.Create(entity);
         return Json(new { created = true, table, id });
     }
 
-    [McpServerTool(Name = "d365_update_record"), Description("Update a record by id. Provide changed columns as a JSON object of column logical name to new value.")]
+    [McpServerTool(Name = "d365_update_record"), Description("Update a record by id. Changed columns are converted to the correct Dataverse types using table metadata (lookups as {\"logicalName\":\"...\",\"id\":\"...\"}, option sets as numeric values). Pass null to clear a column.")]
     public static string UpdateRecord(
         ServiceClient client,
         [Description("Table logical name.")] string table,
         [Description("Record GUID.")] string id,
         [Description("JSON object of column logical names to new values.")] string valuesJson)
     {
-        var entity = new Entity(table) { Id = Guid.Parse(id) };
-        ApplyValues(entity, valuesJson);
+        var entity = new Entity(table) { Id = ParseId(id) };
+        ApplyValues(client, entity, valuesJson);
         client.Update(entity);
         return Json(new { updated = true, table, id });
     }
@@ -66,29 +93,138 @@ public static class DataTools
         [Description("Table logical name.")] string table,
         [Description("Record GUID.")] string id)
     {
-        client.Delete(table, Guid.Parse(id));
+        client.Delete(table, ParseId(id));
         return Json(new { deleted = true, table, id });
     }
 
-    private static void ApplyValues(Entity entity, string valuesJson)
+    private static readonly ConcurrentDictionary<string, Dictionary<string, AttributeMetadata>> MetadataCache = new();
+
+    private static void ApplyValues(ServiceClient client, Entity entity, string valuesJson)
     {
         var map = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(valuesJson)
             ?? throw new ArgumentException("valuesJson must be a JSON object.");
+
+        var attributes = GetAttributes(client, entity.LogicalName);
         foreach (var (key, element) in map)
         {
-            entity[key] = ConvertValue(element);
+            if (!attributes.TryGetValue(key, out var meta))
+            {
+                // Column may have been created after we cached this table's metadata.
+                attributes = GetAttributes(client, entity.LogicalName, refresh: true);
+                if (!attributes.TryGetValue(key, out meta))
+                {
+                    throw new ArgumentException(
+                        $"Column '{key}' does not exist on table '{entity.LogicalName}'. Use d365_get_table to inspect its columns.");
+                }
+            }
+            entity[key] = ConvertValue(meta, element);
         }
     }
 
-    private static object? ConvertValue(JsonElement element) => element.ValueKind switch
+    private static Dictionary<string, AttributeMetadata> GetAttributes(ServiceClient client, string table, bool refresh = false)
     {
-        JsonValueKind.String => element.GetString(),
-        JsonValueKind.Number => element.TryGetInt64(out var l) ? l : element.GetDecimal(),
-        JsonValueKind.True => true,
-        JsonValueKind.False => false,
-        JsonValueKind.Null => null,
-        _ => element.ToString()
-    };
+        if (refresh)
+        {
+            MetadataCache.TryRemove(table, out _);
+        }
+
+        return MetadataCache.GetOrAdd(table, t =>
+        {
+            var resp = (RetrieveEntityResponse)client.Execute(new RetrieveEntityRequest
+            {
+                LogicalName = t,
+                EntityFilters = EntityFilters.Attributes,
+                RetrieveAsIfPublished = true
+            });
+            return resp.EntityMetadata.Attributes.ToDictionary(a => a.LogicalName, a => a);
+        });
+    }
+
+    private static object? ConvertValue(AttributeMetadata meta, JsonElement element)
+    {
+        if (element.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        return meta.AttributeType switch
+        {
+            AttributeTypeCode.String or AttributeTypeCode.Memo =>
+                element.ValueKind == JsonValueKind.String ? element.GetString() : element.GetRawText(),
+            AttributeTypeCode.Integer => AsInt(element),
+            AttributeTypeCode.BigInt => AsLong(element),
+            AttributeTypeCode.Boolean => element.GetBoolean(),
+            AttributeTypeCode.Double => AsDouble(element),
+            AttributeTypeCode.Decimal => AsDecimal(element),
+            AttributeTypeCode.Money => new Money(AsDecimal(element)),
+            AttributeTypeCode.DateTime => AsDateTime(meta.LogicalName, element),
+            AttributeTypeCode.Uniqueidentifier => AsGuid(meta.LogicalName, element),
+            AttributeTypeCode.Picklist or AttributeTypeCode.State or AttributeTypeCode.Status =>
+                new OptionSetValue(AsInt(element)),
+            AttributeTypeCode.Lookup or AttributeTypeCode.Customer or AttributeTypeCode.Owner =>
+                ToEntityReference(meta, element),
+            AttributeTypeCode.Virtual when meta is MultiSelectPicklistAttributeMetadata =>
+                new OptionSetValueCollection(element.EnumerateArray().Select(e => new OptionSetValue(AsInt(e))).ToList()),
+            _ => throw new ArgumentException(
+                $"Column '{meta.LogicalName}' is of type {meta.AttributeType}, which this server cannot set. " +
+                "Supported: text, whole number, decimal, double, money, boolean, datetime, option set, lookup, GUID, multi-select option set.")
+        };
+    }
+
+    private static EntityReference ToEntityReference(AttributeMetadata meta, JsonElement element)
+    {
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            var logicalName = element.TryGetProperty("logicalName", out var ln) ? ln.GetString() : null;
+            var idText = element.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+            if (string.IsNullOrWhiteSpace(logicalName) || !Guid.TryParse(idText, out var objectId))
+            {
+                throw new ArgumentException(
+                    $"Lookup '{meta.LogicalName}' needs {{\"logicalName\":\"<table>\",\"id\":\"<guid>\"}}.");
+            }
+            return new EntityReference(logicalName, objectId);
+        }
+
+        // Bare GUID — only unambiguous when the lookup has exactly one target table.
+        var targets = (meta as LookupAttributeMetadata)?.Targets;
+        if (targets is { Length: 1 }
+            && element.ValueKind == JsonValueKind.String
+            && Guid.TryParse(element.GetString(), out var id))
+        {
+            return new EntityReference(targets[0], id);
+        }
+
+        throw new ArgumentException(
+            $"Lookup '{meta.LogicalName}' targets [{string.Join(", ", targets ?? [])}]. " +
+            "Pass {\"logicalName\":\"<table>\",\"id\":\"<guid>\"} to disambiguate.");
+    }
+
+    private static Guid ParseId(string id) =>
+        Guid.TryParse(id, out var guid)
+            ? guid
+            : throw new ArgumentException($"'{id}' is not a valid record GUID.");
+
+    private static int AsInt(JsonElement e) =>
+        e.ValueKind == JsonValueKind.String ? int.Parse(e.GetString()!, CultureInfo.InvariantCulture) : e.GetInt32();
+
+    private static long AsLong(JsonElement e) =>
+        e.ValueKind == JsonValueKind.String ? long.Parse(e.GetString()!, CultureInfo.InvariantCulture) : e.GetInt64();
+
+    private static double AsDouble(JsonElement e) =>
+        e.ValueKind == JsonValueKind.String ? double.Parse(e.GetString()!, CultureInfo.InvariantCulture) : e.GetDouble();
+
+    private static decimal AsDecimal(JsonElement e) =>
+        e.ValueKind == JsonValueKind.String ? decimal.Parse(e.GetString()!, CultureInfo.InvariantCulture) : e.GetDecimal();
+
+    private static DateTime AsDateTime(string column, JsonElement e) =>
+        e.ValueKind == JsonValueKind.String
+            ? DateTime.Parse(e.GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind)
+            : throw new ArgumentException($"Column '{column}' expects an ISO 8601 datetime string, e.g. \"2026-06-06T10:00:00Z\".");
+
+    private static Guid AsGuid(string column, JsonElement e) =>
+        e.ValueKind == JsonValueKind.String && Guid.TryParse(e.GetString(), out var guid)
+            ? guid
+            : throw new ArgumentException($"Column '{column}' expects a GUID string.");
 
     private static Dictionary<string, object?> ToDict(Entity entity)
     {

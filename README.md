@@ -68,18 +68,20 @@ For distribution, run `dotnet publish` and point `command` at the built executab
 | `d365_list_tables` | List tables (entities) | `filter?` |
 | `d365_get_table` | Get one table with its columns | `logicalName` |
 | `d365_create_column` | Add a column (String/Integer/Boolean/DateTime/Decimal/Money) | `tableLogicalName`, `schemaName`, `displayName`, `columnType`, `description?`, `maxLength?`, `required?` |
-| `d365_fetchxml` | Run a FetchXML query | `fetchXml` |
+| `d365_fetchxml` | Run a FetchXML query (paged) | `fetchXml`, `maxRows?`, `page?` |
 | `d365_get_record` | Retrieve one record by id | `table`, `id`, `columns?` |
 | `d365_create_record` | Create a record from JSON values | `table`, `valuesJson` |
 | `d365_update_record` | Update a record by id | `table`, `id`, `valuesJson` |
 | `d365_delete_record` | Delete a record by id | `table`, `id` |
 | `d365_list_solutions` | List visible solutions | `unmanagedOnly?` |
-| `d365_export_solution` | Export a solution to a .zip | `uniqueName`, `outputPath`, `managed?` |
+| `d365_export_solution` | Export a solution .zip to the export dir | `uniqueName`, `fileName?`, `managed?` |
 | `d365_publish` | Publish specific tables (preferred) | `tables` |
 | `d365_publish_all` | Publish all customizations (fallback) | — |
 
+Notes: `d365_fetchxml` caps results at 50 rows unless the query sets its own `count`/`top`; pass `page` while `moreRecords` is true. `d365_export_solution` writes only inside `DATAVERSE_EXPORT_DIR` (default: `%LOCALAPPDATA%\d365-developers-mcp\exports`).
+
 ## Limitations
 
-- **Writes take simple scalar values.** Setting lookup (`EntityReference`) or option-set columns by raw value is not wrapped yet; complex typed writes may fail.
+- **Writes are typed via table metadata.** Lookups take `{"logicalName":"account","id":"<guid>"}` (a bare GUID works for single-target lookups); option sets take the numeric value. Exotic column types (file, image, party list) throw a clear error.
 - **Queries are FetchXML-based.** There is no OData query wrapper. FetchXML covers filters, joins, ordering, and aggregates.
 - **`d365_create_column` covers six column types.** Creating tables, relationships, and option sets is not included yet.

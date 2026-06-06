@@ -42,21 +42,39 @@ public static class SolutionTools
         return Json(new { count = solutions.Count, solutions });
     }
 
-    [McpServerTool(Name = "d365_export_solution"), Description("Export a solution and write the .zip to a local file path. Returns the path and byte size.")]
+    [McpServerTool(Name = "d365_export_solution"), Description("Export a solution as a .zip into the configured export directory (DATAVERSE_EXPORT_DIR; defaults to %LOCALAPPDATA%\\d365-developers-mcp\\exports). Returns the full path written.")]
     public static string ExportSolution(
         ServiceClient client,
         [Description("Unique name of the solution to export.")] string uniqueName,
-        [Description("Absolute file path to write the .zip to, e.g. 'C:\\\\temp\\\\MySolution.zip'.")] string outputPath,
+        [Description("Optional bare file name (no directory parts), e.g. 'MySolution.zip'. Defaults to '<uniqueName>.zip'.")] string? fileName = null,
         [Description("Export as managed. Default false (unmanaged).")] bool managed = false)
     {
+        fileName ??= $"{uniqueName}{(managed ? "_managed" : "")}.zip";
+        if (string.IsNullOrWhiteSpace(fileName) || fileName != Path.GetFileName(fileName))
+        {
+            throw new ArgumentException(
+                "fileName must be a bare file name without directory parts, e.g. 'MySolution.zip'.");
+        }
+
+        var exportDir = Environment.GetEnvironmentVariable("DATAVERSE_EXPORT_DIR");
+        if (string.IsNullOrWhiteSpace(exportDir))
+        {
+            exportDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "d365-developers-mcp",
+                "exports");
+        }
+        Directory.CreateDirectory(exportDir);
+
         var resp = (ExportSolutionResponse)client.Execute(new ExportSolutionRequest
         {
             SolutionName = uniqueName,
             Managed = managed
         });
 
-        File.WriteAllBytes(outputPath, resp.ExportSolutionFile);
-        return Json(new { exported = true, uniqueName, managed, path = outputPath, bytes = resp.ExportSolutionFile.Length });
+        var path = Path.Combine(exportDir, fileName);
+        File.WriteAllBytes(path, resp.ExportSolutionFile);
+        return Json(new { exported = true, uniqueName, managed, path, bytes = resp.ExportSolutionFile.Length });
     }
 
     [McpServerTool(Name = "d365_publish"), Description("Publish specific tables (entities) by logical name. Preferred way to publish after metadata changes (e.g. d365_create_column) — publishes only what changed. Pass one or more comma-separated table logical names.")]

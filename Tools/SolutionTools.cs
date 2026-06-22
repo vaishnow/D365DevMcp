@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Crm.Sdk.Messages;
 using Microsoft.PowerPlatform.Dataverse.Client;
 using Microsoft.Xrm.Sdk;
@@ -86,6 +87,15 @@ public static class SolutionTools
         if (names.Length == 0)
         {
             throw new ArgumentException("Provide at least one table logical name.");
+        }
+
+        foreach (var name in names)
+        {
+            if (!Regex.IsMatch(name, "^[a-z0-9_]+$"))
+            {
+                throw new ArgumentException(
+                    $"'{name}' is not a valid table logical name (lowercase letters, digits, underscores only).");
+            }
         }
 
         var entitiesXml = string.Concat(names.Select(n => $"<entity>{n}</entity>"));

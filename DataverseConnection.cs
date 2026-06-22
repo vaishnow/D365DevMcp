@@ -9,6 +9,18 @@ namespace D365DevMcp;
 /// </summary>
 internal static class DataverseConnection
 {
+    /// <summary>
+    /// True when configuration selects the interactive OAuth flow (browser sign-in),
+    /// i.e. AuthType=OAuth with no password and no explicit connection string.
+    /// </summary>
+    public static bool IsInteractiveOAuth =>
+        string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DATAVERSE_CONNECTION_STRING"))
+        && string.Equals(
+            (Environment.GetEnvironmentVariable("DATAVERSE_AUTH_TYPE") ?? "").Trim(),
+            "OAuth",
+            StringComparison.OrdinalIgnoreCase)
+        && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DATAVERSE_PASSWORD"));
+
     public static ServiceClient Create()
     {
         var client = new ServiceClient(BuildConnectionString());

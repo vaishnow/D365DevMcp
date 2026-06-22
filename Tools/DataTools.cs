@@ -242,6 +242,7 @@ public static class DataTools
 
     private static object? Flatten(object? value) => value switch
     {
+        AliasedValue aliased => Flatten(aliased.Value),
         EntityReference reference => new { id = reference.Id, logicalName = reference.LogicalName, name = reference.Name },
         OptionSetValue option => option.Value,
         Money money => money.Value,

@@ -21,4 +21,25 @@ builder.Services
     .WithStdioServerTransport()
     .WithToolsFromAssembly();
 
-await builder.Build().RunAsync();
+var app = builder.Build();
+
+// Interactive OAuth can take minutes (browser + MFA). Warm the connection up in
+// the background at startup so the first tool call doesn't hit a client timeout.
+if (DataverseConnection.IsInteractiveOAuth)
+{
+    var logger = app.Services.GetRequiredService<ILogger<Program>>();
+    _ = Task.Run(() =>
+    {
+        try
+        {
+            app.Services.GetRequiredService<ServiceClient>();
+            logger.LogInformation("Dataverse connection ready.");
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Dataverse warm-up sign-in failed; will retry on first tool call.");
+        }
+    });
+}
+
+await app.RunAsync();

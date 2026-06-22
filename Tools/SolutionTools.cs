@@ -11,7 +11,7 @@ namespace D365DevMcp.Tools;
 [McpServerToolType]
 public static class SolutionTools
 {
-    [McpServerTool(Name = "d365_list_solutions"), Description("List visible solutions in the environment. Returns unique name, friendly name, version, and managed flag.")]
+    [McpServerTool(Name = "d365_list_solutions", ReadOnly = true), Description("List visible solutions in the environment. Returns unique name, friendly name, version, and managed flag.")]
     public static string ListSolutions(
         ServiceClient client,
         [Description("If true, list only unmanaged solutions. Default false.")] bool unmanagedOnly = false)
@@ -42,7 +42,7 @@ public static class SolutionTools
         return Json(new { count = solutions.Count, solutions });
     }
 
-    [McpServerTool(Name = "d365_export_solution"), Description("Export a solution as a .zip into the configured export directory (DATAVERSE_EXPORT_DIR; defaults to %LOCALAPPDATA%\\d365-developers-mcp\\exports). Returns the full path written.")]
+    [McpServerTool(Name = "d365_export_solution", Destructive = false, Idempotent = true), Description("Export a solution as a .zip into the configured export directory (DATAVERSE_EXPORT_DIR; defaults to %LOCALAPPDATA%\\d365-developers-mcp\\exports). Returns the full path written.")]
     public static string ExportSolution(
         ServiceClient client,
         [Description("Unique name of the solution to export.")] string uniqueName,
@@ -77,7 +77,7 @@ public static class SolutionTools
         return Json(new { exported = true, uniqueName, managed, path, bytes = resp.ExportSolutionFile.Length });
     }
 
-    [McpServerTool(Name = "d365_publish"), Description("Publish specific tables (entities) by logical name. Preferred way to publish after metadata changes (e.g. d365_create_column) — publishes only what changed. Pass one or more comma-separated table logical names.")]
+    [McpServerTool(Name = "d365_publish", Destructive = false, Idempotent = true), Description("Publish specific tables (entities) by logical name. Preferred way to publish after metadata changes (e.g. d365_create_column) — publishes only what changed. Pass one or more comma-separated table logical names.")]
     public static string Publish(
         ServiceClient client,
         [Description("Comma-separated table logical names to publish, e.g. 'account,contact'.")] string tables)
@@ -97,7 +97,7 @@ public static class SolutionTools
         return Json(new { published = true, tables = names });
     }
 
-    [McpServerTool(Name = "d365_publish_all"), Description("Publish ALL customizations in the environment. Heavier fallback — prefer d365_publish to publish only the tables you changed.")]
+    [McpServerTool(Name = "d365_publish_all", Destructive = false, Idempotent = true), Description("Publish ALL customizations in the environment. Heavier fallback — prefer d365_publish to publish only the tables you changed.")]
     public static string PublishAll(ServiceClient client)
     {
         client.Execute(new PublishAllXmlRequest());

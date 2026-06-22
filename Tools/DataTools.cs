@@ -15,7 +15,7 @@ namespace D365DevMcp.Tools;
 [McpServerToolType]
 public static class DataTools
 {
-    [McpServerTool(Name = "d365_fetchxml"), Description("Run a FetchXML query. Returns at most maxRows records (default 50) unless the query sets its own count/top. While moreRecords is true, call again with the next page.")]
+    [McpServerTool(Name = "d365_fetchxml", ReadOnly = true), Description("Run a FetchXML query. Returns at most maxRows records (default 50) unless the query sets its own count/top. While moreRecords is true, call again with the next page.")]
     public static string FetchXml(
         ServiceClient client,
         [Description("A complete FetchXML query string.")] string fetchXml,
@@ -47,7 +47,7 @@ public static class DataTools
         return Json(new { count = records.Count, page, moreRecords = result.MoreRecords, records });
     }
 
-    [McpServerTool(Name = "d365_get_record"), Description("Retrieve a single record by table logical name and id. Prefer passing specific columns — omitting them returns every column on the record.")]
+    [McpServerTool(Name = "d365_get_record", ReadOnly = true), Description("Retrieve a single record by table logical name and id. Prefer passing specific columns — omitting them returns every column on the record.")]
     public static string GetRecord(
         ServiceClient client,
         [Description("Table logical name, e.g. 'account'.")] string table,
@@ -62,7 +62,7 @@ public static class DataTools
         return Json(ToDict(record));
     }
 
-    [McpServerTool(Name = "d365_create_record"), Description("Create a record. Values are converted to the correct Dataverse types using table metadata. Lookups: pass {\"logicalName\":\"account\",\"id\":\"<guid>\"} (a bare GUID string works when the lookup has a single target table). Option sets: pass the numeric value. Returns the new record id.")]
+    [McpServerTool(Name = "d365_create_record", Destructive = false, Idempotent = false), Description("Create a record. Values are converted to the correct Dataverse types using table metadata. Lookups: pass {\"logicalName\":\"account\",\"id\":\"<guid>\"} (a bare GUID string works when the lookup has a single target table). Option sets: pass the numeric value. Returns the new record id.")]
     public static string CreateRecord(
         ServiceClient client,
         [Description("Table logical name, e.g. 'account'.")] string table,
@@ -74,7 +74,7 @@ public static class DataTools
         return Json(new { created = true, table, id });
     }
 
-    [McpServerTool(Name = "d365_update_record"), Description("Update a record by id. Changed columns are converted to the correct Dataverse types using table metadata (lookups as {\"logicalName\":\"...\",\"id\":\"...\"}, option sets as numeric values). Pass null to clear a column.")]
+    [McpServerTool(Name = "d365_update_record", Destructive = true, Idempotent = true), Description("Update a record by id. Changed columns are converted to the correct Dataverse types using table metadata (lookups as {\"logicalName\":\"...\",\"id\":\"...\"}, option sets as numeric values). Pass null to clear a column.")]
     public static string UpdateRecord(
         ServiceClient client,
         [Description("Table logical name.")] string table,
@@ -87,7 +87,7 @@ public static class DataTools
         return Json(new { updated = true, table, id });
     }
 
-    [McpServerTool(Name = "d365_delete_record"), Description("Delete a record by table logical name and id. This is permanent.")]
+    [McpServerTool(Name = "d365_delete_record", Destructive = true, Idempotent = true), Description("Delete a record by table logical name and id. This is permanent.")]
     public static string DeleteRecord(
         ServiceClient client,
         [Description("Table logical name.")] string table,

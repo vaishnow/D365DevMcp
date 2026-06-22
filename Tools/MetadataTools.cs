@@ -11,7 +11,7 @@ namespace D365DevMcp.Tools;
 [McpServerToolType]
 public static class MetadataTools
 {
-    [McpServerTool(Name = "d365_list_tables"), Description("List Dataverse tables (entities), optionally filtered by a name substring. Returns logical name, display name, schema name, and key attributes.")]
+    [McpServerTool(Name = "d365_list_tables", ReadOnly = true), Description("List Dataverse tables (entities), optionally filtered by a name substring. Returns logical name, display name, schema name, and key attributes.")]
     public static string ListTables(
         ServiceClient client,
         [Description("Optional case-insensitive substring matched against logical or display name. Omit to list all tables.")] string? filter = null)
@@ -41,7 +41,7 @@ public static class MetadataTools
         return Json(new { count = tables.Count, tables });
     }
 
-    [McpServerTool(Name = "d365_get_table"), Description("Get one Dataverse table with its columns. Pass the table logical name, e.g. 'account'.")]
+    [McpServerTool(Name = "d365_get_table", ReadOnly = true), Description("Get one Dataverse table with its columns. Pass the table logical name, e.g. 'account'.")]
     public static string GetTable(
         ServiceClient client,
         [Description("Logical name of the table, e.g. 'account' or 'new_project'.")] string logicalName)
@@ -80,7 +80,7 @@ public static class MetadataTools
         });
     }
 
-    [McpServerTool(Name = "d365_create_column"), Description("Create a column on a table. Supported types: String, Integer, Boolean, DateTime, Decimal, Money. Run d365_publish for this table afterward to surface it in the UI. Returns the new column's logical name.")]
+    [McpServerTool(Name = "d365_create_column", Destructive = false, Idempotent = false), Description("Create a column on a table. Supported types: String, Integer, Boolean, DateTime, Decimal, Money. Run d365_publish for this table afterward to surface it in the UI. Returns the new column's logical name.")]
     public static string CreateColumn(
         ServiceClient client,
         [Description("Logical name of the target table, e.g. 'account'.")] string tableLogicalName,

@@ -9,6 +9,7 @@ using Microsoft.Xrm.Sdk.Messages;
 using Microsoft.Xrm.Sdk.Metadata;
 using Microsoft.Xrm.Sdk.Query;
 using ModelContextProtocol.Server;
+using D365DevMcp;
 
 namespace D365DevMcp.Tools;
 
@@ -68,6 +69,7 @@ public static class DataTools
         [Description("Table logical name, e.g. 'account'.")] string table,
         [Description("JSON object of column logical names to values, e.g. {\"name\":\"Contoso\",\"numberofemployees\":500}.")] string valuesJson)
     {
+        WriteGuard.Ensure(client, "d365_create_record");
         var entity = new Entity(table);
         ApplyValues(client, entity, valuesJson);
         var id = client.Create(entity);
@@ -81,6 +83,7 @@ public static class DataTools
         [Description("Record GUID.")] string id,
         [Description("JSON object of column logical names to new values.")] string valuesJson)
     {
+        WriteGuard.Ensure(client, "d365_update_record");
         var entity = new Entity(table) { Id = ParseId(id) };
         ApplyValues(client, entity, valuesJson);
         client.Update(entity);
@@ -93,6 +96,7 @@ public static class DataTools
         [Description("Table logical name.")] string table,
         [Description("Record GUID.")] string id)
     {
+        WriteGuard.Ensure(client, "d365_delete_record");
         client.Delete(table, ParseId(id));
         return Json(new { deleted = true, table, id });
     }

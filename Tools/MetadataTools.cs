@@ -5,6 +5,7 @@ using Microsoft.Xrm.Sdk;
 using Microsoft.Xrm.Sdk.Messages;
 using Microsoft.Xrm.Sdk.Metadata;
 using ModelContextProtocol.Server;
+using D365DevMcp;
 
 namespace D365DevMcp.Tools;
 
@@ -89,8 +90,10 @@ public static class MetadataTools
         [Description("Column type: String, Integer, Boolean, DateTime, Decimal, or Money.")] string columnType,
         [Description("Optional description for the column.")] string? description = null,
         [Description("For String columns only: maximum length. Default 100.")] int maxLength = 100,
-        [Description("Whether the column is required. Default false.")] bool required = false)
+        [Description("Whether the column is required. Default false.")] bool required = false,
+        [Description("Optional unmanaged solution unique name to add this column to. Omit to leave it only in the Default solution.")] string? solution = null)
     {
+        WriteGuard.Ensure(client, "d365_create_column");
         AttributeMetadata attr = columnType.Trim().ToLowerInvariant() switch
         {
             "string" => new StringAttributeMetadata { MaxLength = maxLength, FormatName = StringFormatName.Text },
@@ -118,13 +121,18 @@ public static class MetadataTools
             attr.Description = Lbl(description);
         }
 
-        client.Execute(new CreateAttributeRequest
+        var request = new CreateAttributeRequest
         {
             EntityName = tableLogicalName,
             Attribute = attr
-        });
+        };
+        if (!string.IsNullOrWhiteSpace(solution))
+        {
+            request.SolutionUniqueName = solution;
+        }
+        client.Execute(request);
 
-        return Json(new { created = true, table = tableLogicalName, column = attr.LogicalName });
+        return Json(new { created = true, table = tableLogicalName, column = attr.LogicalName, solution });
     }
 
     private static string? LabelOf(Label? label) => label?.UserLocalizedLabel?.Label;

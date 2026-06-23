@@ -6,6 +6,7 @@ using Microsoft.PowerPlatform.Dataverse.Client;
 using Microsoft.Xrm.Sdk;
 using Microsoft.Xrm.Sdk.Query;
 using ModelContextProtocol.Server;
+using D365DevMcp;
 
 namespace D365DevMcp.Tools;
 
@@ -83,6 +84,7 @@ public static class SolutionTools
         ServiceClient client,
         [Description("Comma-separated table logical names to publish, e.g. 'account,contact'.")] string tables)
     {
+        WriteGuard.Ensure(client, "d365_publish");
         var names = tables.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (names.Length == 0)
         {
@@ -110,6 +112,7 @@ public static class SolutionTools
     [McpServerTool(Name = "d365_publish_all", Destructive = false, Idempotent = true), Description("Publish ALL customizations in the environment. Heavier fallback — prefer d365_publish to publish only the tables you changed.")]
     public static string PublishAll(ServiceClient client)
     {
+        WriteGuard.Ensure(client, "d365_publish_all");
         client.Execute(new PublishAllXmlRequest());
         return Json(new { published = true });
     }

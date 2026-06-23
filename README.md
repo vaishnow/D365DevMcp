@@ -65,9 +65,10 @@ For distribution, run `dotnet publish` and point `command` at the built executab
 
 | Tool | Purpose | Key parameters |
 | --- | --- | --- |
+| `d365_whoami` | Confirm signed-in user, environment, and write-guard status | — |
 | `d365_list_tables` | List tables (entities) | `filter?` |
 | `d365_get_table` | Get one table with its columns | `logicalName` |
-| `d365_create_column` | Add a column (String/Integer/Boolean/DateTime/Decimal/Money) | `tableLogicalName`, `schemaName`, `displayName`, `columnType`, `description?`, `maxLength?`, `required?` |
+| `d365_create_column` | Add a column (String/Integer/Boolean/DateTime/Decimal/Money) | `tableLogicalName`, `schemaName`, `displayName`, `columnType`, `description?`, `maxLength?`, `required?`, `solution?` |
 | `d365_fetchxml` | Run a FetchXML query (paged) | `fetchXml`, `maxRows?`, `page?` |
 | `d365_get_record` | Retrieve one record by id | `table`, `id`, `columns?` |
 | `d365_create_record` | Create a record from JSON values | `table`, `valuesJson` |
@@ -77,9 +78,21 @@ For distribution, run `dotnet publish` and point `command` at the built executab
 | `d365_export_solution` | Export a solution .zip to the export dir | `uniqueName`, `fileName?`, `managed?` |
 | `d365_publish` | Publish specific tables (preferred) | `tables` |
 | `d365_publish_all` | Publish all customizations (fallback) | — |
-| `d365_retrieve_full_ribbon` | Write the full merged ribbon XML (entity/application) to disk | `entityName?`, `scope?`, `ribbonLevel?` |
+| `d365_retrieve_full_ribbon` | Write the full merged ribbon XML (entity/application) to disk | `entityName?`, `scope?`, `locationFilter?` |
 
 Notes: `d365_fetchxml` caps results at 50 rows unless the query sets its own `count`/`top`; pass `page` while `moreRecords` is true. `d365_export_solution` writes only inside `DATAVERSE_EXPORT_DIR` (default: `%LOCALAPPDATA%\d365-developers-mcp\exports`). Read results include a `label` next to the raw value for option sets, lookups, money, dates, and booleans (from Dataverse formatted values). `d365_retrieve_full_ribbon` writes pretty-printed ribbon XML under `./instance/<entity>/` or `./instance/application/` and returns only paths + summary counts.
+
+## Write safety
+
+Mutating tools (`d365_create_column`, `d365_create_record`, `d365_update_record`, `d365_delete_record`, `d365_publish`, `d365_publish_all`) are gated. Reads and `d365_export_solution` are never blocked. Run `d365_whoami` to see the current status.
+
+| Variable | Effect |
+| --- | --- |
+| `DATAVERSE_READONLY` | Truthy (`1`/`true`/`yes`/`on`) blocks every mutating tool. |
+| `DATAVERSE_PRODUCTION` | Forces the environment's production flag (`true`/`false`). When unset, production is inferred from the URL host (any of `dev`/`test`/`uat`/`sandbox`/`qa`/`staging`/`demo`/`trial`/`preview` ⇒ non-production; otherwise production). An unknown URL is treated as production. |
+| `DATAVERSE_ALLOW_PROD_WRITES` | Truthy allows mutating tools to run against a production environment. Without it, writes to production are blocked. |
+
+Dataverse exposes no production/sandbox marker on the Organization service, so the type is inferred unless you set `DATAVERSE_PRODUCTION`. Pass `solution` to `d365_create_column` to also add the new column to a specific unmanaged solution; otherwise it lands only in the Default solution.
 
 ## Limitations
 

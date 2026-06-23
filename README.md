@@ -77,8 +77,9 @@ For distribution, run `dotnet publish` and point `command` at the built executab
 | `d365_export_solution` | Export a solution .zip to the export dir | `uniqueName`, `fileName?`, `managed?` |
 | `d365_publish` | Publish specific tables (preferred) | `tables` |
 | `d365_publish_all` | Publish all customizations (fallback) | — |
+| `d365_retrieve_full_ribbon` | Write the full merged ribbon XML (entity/application) to disk | `entityName?`, `scope?`, `ribbonLevel?` |
 
-Notes: `d365_fetchxml` caps results at 50 rows unless the query sets its own `count`/`top`; pass `page` while `moreRecords` is true. `d365_export_solution` writes only inside `DATAVERSE_EXPORT_DIR` (default: `%LOCALAPPDATA%\d365-developers-mcp\exports`).
+Notes: `d365_fetchxml` caps results at 50 rows unless the query sets its own `count`/`top`; pass `page` while `moreRecords` is true. `d365_export_solution` writes only inside `DATAVERSE_EXPORT_DIR` (default: `%LOCALAPPDATA%\d365-developers-mcp\exports`). Read results include a `label` next to the raw value for option sets, lookups, money, dates, and booleans (from Dataverse formatted values). `d365_retrieve_full_ribbon` writes pretty-printed ribbon XML under `./instance/<entity>/` or `./instance/application/` and returns only paths + summary counts.
 
 ## Limitations
 

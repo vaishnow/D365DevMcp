@@ -235,7 +235,12 @@ public static class DataTools
         };
         foreach (var attribute in entity.Attributes)
         {
-            dict[attribute.Key] = Flatten(attribute.Value);
+            var raw = Flatten(attribute.Value);
+            // Dataverse returns a display string for option sets, lookups, money,
+            // dates, and booleans. Surface it so the agent reads "Active", not 0.
+            dict[attribute.Key] = entity.FormattedValues.Contains(attribute.Key)
+                ? new { value = raw, label = entity.FormattedValues[attribute.Key] }
+                : raw;
         }
         return dict;
     }

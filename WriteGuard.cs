@@ -24,9 +24,24 @@ internal static class WriteGuard
     public static bool ProdWritesAllowed => Truthy("DATAVERSE_ALLOW_PROD_WRITES");
 
     /// <summary>
+    /// Whether the URL-host heuristic runs. On by default; set DATAVERSE_PROD_HEURISTIC
+    /// to a falsy value to rely only on the explicit DATAVERSE_PRODUCTION flag.
+    /// </summary>
+    public static bool HeuristicEnabled
+    {
+        get
+        {
+            var value = Environment.GetEnvironmentVariable("DATAVERSE_PROD_HEURISTIC");
+            return string.IsNullOrWhiteSpace(value) || Truthy("DATAVERSE_PROD_HEURISTIC");
+        }
+    }
+
+    /// <summary>
     /// True when the connected environment is treated as production. An explicit
-    /// DATAVERSE_PRODUCTION (true/false) wins; otherwise the URL host is matched
-    /// against <see cref="NonProdMarkers"/>. An unknown URL is treated as production.
+    /// DATAVERSE_PRODUCTION (true/false) wins. Otherwise, when the heuristic is
+    /// enabled, the URL host is matched against <see cref="NonProdMarkers"/>. With
+    /// the heuristic disabled and no explicit flag, or an unknown URL, the
+    /// environment is treated as production (fail safe).
     /// </summary>
     public static bool IsProduction(ServiceClient client)
     {
@@ -34,6 +49,11 @@ internal static class WriteGuard
         if (!string.IsNullOrWhiteSpace(explicitFlag))
         {
             return Truthy("DATAVERSE_PRODUCTION");
+        }
+
+        if (!HeuristicEnabled)
+        {
+            return true; // No explicit flag and heuristic off — fail safe.
         }
 
         var host = (client.ConnectedOrgUriActual?.Host

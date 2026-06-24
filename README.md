@@ -89,7 +89,8 @@ Mutating tools (`d365_create_column`, `d365_create_record`, `d365_update_record`
 | Variable | Effect |
 | --- | --- |
 | `DATAVERSE_READONLY` | Truthy (`1`/`true`/`yes`/`on`) blocks every mutating tool. |
-| `DATAVERSE_PRODUCTION` | Forces the environment's production flag (`true`/`false`). When unset, production is inferred from the URL host (any of `dev`/`test`/`uat`/`sandbox`/`qa`/`staging`/`demo`/`trial`/`preview` ⇒ non-production; otherwise production). An unknown URL is treated as production. |
+| `DATAVERSE_PRODUCTION` | Forces the environment's production flag (`true`/`false`). When unset, production is inferred by the URL-host heuristic (if enabled). |
+| `DATAVERSE_PROD_HEURISTIC` | Toggles the URL-host heuristic. On by default; set falsy (`0`/`false`/`no`/`off`) to disable. When enabled, any of `dev`/`test`/`uat`/`sandbox`/`qa`/`staging`/`demo`/`trial`/`preview` in the host ⇒ non-production, otherwise production. With it disabled and no explicit `DATAVERSE_PRODUCTION`, the environment is treated as production (fail safe). An unknown URL is always treated as production. |
 | `DATAVERSE_ALLOW_PROD_WRITES` | Truthy allows mutating tools to run against a production environment. Without it, writes to production are blocked. |
 
 Dataverse exposes no production/sandbox marker on the Organization service, so the type is inferred unless you set `DATAVERSE_PRODUCTION`. Pass `solution` to `d365_create_column` to also add the new column to a specific unmanaged solution; otherwise it lands only in the Default solution.

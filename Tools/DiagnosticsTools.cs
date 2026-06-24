@@ -50,6 +50,7 @@ public static class DiagnosticsTools
             {
                 readOnly = WriteGuard.ReadOnly,
                 isProduction,
+                heuristicEnabled = WriteGuard.HeuristicEnabled,
                 prodWritesAllowed = WriteGuard.ProdWritesAllowed,
                 writesAllowed = !WriteGuard.ReadOnly && (!isProduction || WriteGuard.ProdWritesAllowed)
             }

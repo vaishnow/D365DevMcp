@@ -69,6 +69,9 @@ For distribution, run `dotnet publish` and point `command` at the built executab
 | `d365_list_tables` | List tables (entities) | `filter?` |
 | `d365_get_table` | Get one table with its columns | `logicalName` |
 | `d365_create_column` | Add a column (String/Integer/Boolean/DateTime/Decimal/Money) | `tableLogicalName`, `schemaName`, `displayName`, `columnType`, `description?`, `maxLength?`, `required?`, `solution?` |
+| `d365_create_global_optionset` | Create a global choice with initial options | `name`, `displayName`, `options`, `description?`, `solution?` |
+| `d365_add_optionset_value` | Add one option to an existing global choice | `optionSetName`, `label`, `value?`, `description?`, `solution?` |
+| `d365_get_optionset` | Read a global choice and its options | `name` |
 | `d365_fetchxml` | Run a FetchXML query (paged) | `fetchXml`, `maxRows?`, `page?` |
 | `d365_get_record` | Retrieve one record by id | `table`, `id`, `columns?` |
 | `d365_create_record` | Create a record from JSON values | `table`, `valuesJson` |
@@ -99,4 +102,5 @@ Dataverse exposes no production/sandbox marker on the Organization service, so t
 
 - **Writes are typed via table metadata.** Lookups take `{"logicalName":"account","id":"<guid>"}` (a bare GUID works for single-target lookups); option sets take the numeric value. Exotic column types (file, image, party list) throw a clear error.
 - **Queries are FetchXML-based.** There is no OData query wrapper. FetchXML covers filters, joins, ordering, and aggregates.
-- **`d365_create_column` covers six column types.** Creating tables, relationships, and option sets is not included yet.
+- **`d365_create_column` covers six column types.** Creating tables and relationships is not included yet.
+- **Global option sets: create, add option, and read are supported.** Renaming the choice and editing/removing/reordering options are not included yet; local (column-level) choices are not covered by these tools.

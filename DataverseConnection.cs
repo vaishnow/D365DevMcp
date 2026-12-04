@@ -1,14 +1,80 @@
+using System.Collections.Concurrent;
 using Microsoft.PowerPlatform.Dataverse.Client;
 
 namespace D365DevMcp;
 
 /// <summary>
-/// Builds a connected <see cref="ServiceClient"/> from environment configuration.
+/// Builds connected <see cref="ServiceClient"/>s from environment configuration.
 /// Auth is selectable: set DATAVERSE_CONNECTION_STRING directly, or set
 /// DATAVERSE_AUTH_TYPE (ClientSecret | Certificate | OAuth) plus its variables.
+/// DATAVERSE_ENVIRONMENTS ("dev=https://...;qa=https://...") names several
+/// environments; the first is the default and d365_use_environment switches.
+/// Each MCP client session runs its own process, so the active environment is per session.
 /// </summary>
 internal static class DataverseConnection
 {
+    private static readonly Dictionary<string, string> Urls = ParseEnvironments();
+    private static readonly ConcurrentDictionary<string, Lazy<ServiceClient>> Clients =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    public static IReadOnlyDictionary<string, string> Environments => Urls;
+
+    public static string Active { get; private set; } = Urls.Keys.First();
+
+    public static ServiceClient Current => Get(Active);
+
+    public static bool IsConnected(string name) =>
+        Clients.TryGetValue(name, out var lazy) && lazy.IsValueCreated;
+
+    /// <summary>Connects to <paramref name="name"/> first, then makes it active.</summary>
+    public static ServiceClient Use(string name)
+    {
+        var key = Urls.Keys.FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase))
+            ?? throw new ArgumentException(
+                $"Unknown environment '{name}'. Configured: {string.Join(", ", Urls.Keys)}.");
+        var client = Get(key);
+        Active = key;
+        return client;
+    }
+
+    private static ServiceClient Get(string name)
+    {
+        var lazy = Clients.GetOrAdd(name, n => new Lazy<ServiceClient>(() => Create(Urls[n])));
+        try
+        {
+            return lazy.Value;
+        }
+        catch
+        {
+            // Lazy caches exceptions; drop it so the next call retries the sign-in.
+            Clients.TryRemove(new KeyValuePair<string, Lazy<ServiceClient>>(name, lazy));
+            throw;
+        }
+    }
+
+    private static Dictionary<string, string> ParseEnvironments()
+    {
+        var urls = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var raw = Environment.GetEnvironmentVariable("DATAVERSE_ENVIRONMENTS");
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            // shortcut: DATAVERSE_CONNECTION_STRING stays single-env; use DATAVERSE_ENVIRONMENTS for several.
+            urls["default"] = Environment.GetEnvironmentVariable("DATAVERSE_URL") ?? "";
+            return urls;
+        }
+
+        foreach (var entry in raw.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var parts = entry.Split('=', 2, StringSplitOptions.TrimEntries);
+            if (parts.Length != 2 || parts[0].Length == 0 || parts[1].Length == 0)
+            {
+                throw new InvalidOperationException(
+                    $"Bad DATAVERSE_ENVIRONMENTS entry '{entry}'. Expected name=url;name=url.");
+            }
+            urls[parts[0]] = parts[1];
+        }
+        return urls;
+    }
     /// <summary>
     /// True when configuration selects the interactive OAuth flow (browser sign-in),
     /// i.e. AuthType=OAuth with no password and no explicit connection string.
@@ -21,9 +87,9 @@ internal static class DataverseConnection
             StringComparison.OrdinalIgnoreCase)
         && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DATAVERSE_PASSWORD"));
 
-    public static ServiceClient Create()
+    private static ServiceClient Create(string url)
     {
-        var client = new ServiceClient(BuildConnectionString());
+        var client = new ServiceClient(BuildConnectionString(url));
         if (!client.IsReady)
         {
             throw new InvalidOperationException(
@@ -32,7 +98,7 @@ internal static class DataverseConnection
         return client;
     }
 
-    private static string BuildConnectionString()
+    private static string BuildConnectionString(string url)
     {
         var explicitConn = Environment.GetEnvironmentVariable("DATAVERSE_CONNECTION_STRING");
         if (!string.IsNullOrWhiteSpace(explicitConn))
@@ -40,7 +106,11 @@ internal static class DataverseConnection
             return explicitConn;
         }
 
-        var url = Require("DATAVERSE_URL");
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            throw new InvalidOperationException(
+                "Missing required environment variable: DATAVERSE_URL (or DATAVERSE_ENVIRONMENTS).");
+        }
         var authType = (Environment.GetEnvironmentVariable("DATAVERSE_AUTH_TYPE") ?? "ClientSecret").Trim();
 
         return authType.ToLowerInvariant() switch
@@ -64,14 +134,15 @@ internal static class DataverseConnection
         };
     }
 
-    // Uses Microsoft's sample dev ClientId/RedirectUri for the OAuth flow.
+    // Uses Microsoft's sample dev ClientId. MSAL on .NET (Core) only accepts a loopback
+    // redirect, so http://localhost (the app:// sample URI is .NET Framework only).
     private static string BuildOAuth(string url)
     {
         var connection =
             $"AuthType=OAuth;Url={url};" +
             $"Username={Require("DATAVERSE_USERNAME")};" +
             "ClientId=51f81489-12ee-4a9e-aaae-a2591f45987d;" +
-            "RedirectUri=app://58145B91-0C36-4500-8554-080854F2AC97;";
+            "RedirectUri=http://localhost;";
 
         var password = Environment.GetEnvironmentVariable("DATAVERSE_PASSWORD");
         if (!string.IsNullOrWhiteSpace(password))

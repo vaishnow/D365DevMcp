@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using System.Text.Json;
 using Microsoft.Crm.Sdk.Messages;
-using Microsoft.PowerPlatform.Dataverse.Client;
 using Microsoft.Xrm.Sdk.Query;
 using ModelContextProtocol.Server;
 using D365DevMcp;
@@ -12,8 +11,9 @@ namespace D365DevMcp.Tools;
 public static class DiagnosticsTools
 {
     [McpServerTool(Name = "d365_whoami", ReadOnly = true), Description("Confirm who and where you are connected as before making changes. Returns the signed-in user (id, name, login), the connected environment (org name, url, id), and the current write-guard status (read-only mode, whether the environment looks like production, and whether writes are currently allowed).")]
-    public static string WhoAmI(ServiceClient client)
+    public static string WhoAmI()
     {
+        var client = DataverseConnection.Current;
         var who = (WhoAmIResponse)client.Execute(new WhoAmIRequest());
 
         // One cheap retrieve to put a human name on the user id.
@@ -41,6 +41,7 @@ public static class DiagnosticsTools
             },
             environment = new
             {
+                name = DataverseConnection.Active,
                 organizationId = who.OrganizationId,
                 friendlyName = client.ConnectedOrgFriendlyName,
                 uniqueName = client.ConnectedOrgUniqueName,
@@ -54,6 +55,29 @@ public static class DiagnosticsTools
                 prodWritesAllowed = WriteGuard.ProdWritesAllowed,
                 writesAllowed = !WriteGuard.ReadOnly && (!isProduction || WriteGuard.ProdWritesAllowed)
             }
+        });
+    }
+
+    [McpServerTool(Name = "d365_list_environments", ReadOnly = true), Description("List the configured Dataverse environments (name, url), which one is active for this session, and which are already connected. Switch with d365_use_environment.")]
+    public static string ListEnvironments() =>
+        Json(DataverseConnection.Environments.Select(e => new
+        {
+            name = e.Key,
+            url = e.Value,
+            active = string.Equals(e.Key, DataverseConnection.Active, StringComparison.OrdinalIgnoreCase),
+            connected = DataverseConnection.IsConnected(e.Key)
+        }));
+
+    [McpServerTool(Name = "d365_use_environment", Destructive = false, Idempotent = true), Description("Switch this session to another configured Dataverse environment by name (see d365_list_environments). Connects first; on failure the session stays on its current environment. All later d365_* calls in this session use the new environment.")]
+    public static string UseEnvironment(
+        [Description("Environment name from d365_list_environments, e.g. 'dev' or 'qa'.")] string name)
+    {
+        var client = DataverseConnection.Use(name);
+        return Json(new
+        {
+            active = DataverseConnection.Active,
+            friendlyName = client.ConnectedOrgFriendlyName,
+            url = client.ConnectedOrgUriActual?.GetLeftPart(UriPartial.Authority)
         });
     }
 

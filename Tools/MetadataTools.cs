@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Text.Json;
-using Microsoft.PowerPlatform.Dataverse.Client;
 using Microsoft.Xrm.Sdk;
 using Microsoft.Xrm.Sdk.Messages;
 using Microsoft.Xrm.Sdk.Metadata;
@@ -14,9 +13,9 @@ public static class MetadataTools
 {
     [McpServerTool(Name = "d365_list_tables", ReadOnly = true), Description("List Dataverse tables (entities), optionally filtered by a name substring. Returns logical name, display name, schema name, and key attributes.")]
     public static string ListTables(
-        ServiceClient client,
         [Description("Optional case-insensitive substring matched against logical or display name. Omit to list all tables.")] string? filter = null)
     {
+        var client = DataverseConnection.Current;
         var resp = (RetrieveAllEntitiesResponse)client.Execute(new RetrieveAllEntitiesRequest
         {
             EntityFilters = EntityFilters.Entity,
@@ -44,9 +43,9 @@ public static class MetadataTools
 
     [McpServerTool(Name = "d365_get_table", ReadOnly = true), Description("Get one Dataverse table with its columns. Pass the table logical name, e.g. 'account'.")]
     public static string GetTable(
-        ServiceClient client,
         [Description("Logical name of the table, e.g. 'account' or 'new_project'.")] string logicalName)
     {
+        var client = DataverseConnection.Current;
         var resp = (RetrieveEntityResponse)client.Execute(new RetrieveEntityRequest
         {
             LogicalName = logicalName,
@@ -83,7 +82,6 @@ public static class MetadataTools
 
     [McpServerTool(Name = "d365_create_column", Destructive = false, Idempotent = false), Description("Create a column on a table. Supported types: String, Integer, Boolean, DateTime, Decimal, Money. Run d365_publish for this table afterward to surface it in the UI. Returns the new column's logical name.")]
     public static string CreateColumn(
-        ServiceClient client,
         [Description("Logical name of the target table, e.g. 'account'.")] string tableLogicalName,
         [Description("Schema name of the new column including the publisher prefix, e.g. 'new_ProjectCode'.")] string schemaName,
         [Description("Display label shown in the UI, e.g. 'Project Code'.")] string displayName,
@@ -93,6 +91,7 @@ public static class MetadataTools
         [Description("Whether the column is required. Default false.")] bool required = false,
         [Description("Optional unmanaged solution unique name to add this column to. Omit to leave it only in the Default solution.")] string? solution = null)
     {
+        var client = DataverseConnection.Current;
         WriteGuard.Ensure(client, "d365_create_column");
         AttributeMetadata attr = columnType.Trim().ToLowerInvariant() switch
         {

@@ -4,7 +4,6 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Microsoft.Crm.Sdk.Messages;
-using Microsoft.PowerPlatform.Dataverse.Client;
 using ModelContextProtocol.Server;
 
 namespace D365DevMcp.Tools;
@@ -15,11 +14,11 @@ public static class RibbonTools
     [McpServerTool(Name = "d365_retrieve_full_ribbon", Destructive = false, Idempotent = true), Description(
         "Retrieve the COMPLETE merged ribbon (all out-of-box + custom command, enable, and display definitions, plus button/group layout) for an entity and/or the application ribbon, and write it to disk as pretty-printed XML under ./instance/. Unlike a solution's RibbonDiffXml, this includes base/system commands. Note: modern Power Fx command-bar commands are NOT included (they live in Dataverse appaction records).")]
     public static string RetrieveFullRibbon(
-        ServiceClient client,
         [Description("Table logical name, e.g. 'account'. Required when scope is 'entity' or 'both'.")] string? entityName = null,
         [Description("Which ribbon to retrieve: 'entity', 'application', or 'both'. Default 'entity'.")] string scope = "entity",
         [Description("Entity ribbon location filter: 'All', 'Form', 'HomepageGrid', or 'SubGrid'. Default 'All'. Ignored for the application ribbon.")] string locationFilter = "All")
     {
+        var client = DataverseConnection.Current;
         var ribbonScope = ParseScope(scope);
         var filter = ParseLocationFilter(locationFilter);
         var needsEntity = ribbonScope is RibbonScope.Entity or RibbonScope.Both;

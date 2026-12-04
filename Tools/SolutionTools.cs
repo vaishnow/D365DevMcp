@@ -2,7 +2,6 @@ using System.ComponentModel;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Crm.Sdk.Messages;
-using Microsoft.PowerPlatform.Dataverse.Client;
 using Microsoft.Xrm.Sdk;
 using Microsoft.Xrm.Sdk.Query;
 using ModelContextProtocol.Server;
@@ -15,9 +14,9 @@ public static class SolutionTools
 {
     [McpServerTool(Name = "d365_list_solutions", ReadOnly = true), Description("List visible solutions in the environment. Returns unique name, friendly name, version, and managed flag.")]
     public static string ListSolutions(
-        ServiceClient client,
         [Description("If true, list only unmanaged solutions. Default false.")] bool unmanagedOnly = false)
     {
+        var client = DataverseConnection.Current;
         var query = new QueryExpression("solution")
         {
             ColumnSet = new ColumnSet("uniquename", "friendlyname", "version", "ismanaged"),
@@ -46,11 +45,11 @@ public static class SolutionTools
 
     [McpServerTool(Name = "d365_export_solution", Destructive = false, Idempotent = true), Description("Export a solution as a .zip into the configured export directory (DATAVERSE_EXPORT_DIR; defaults to %LOCALAPPDATA%\\d365-developers-mcp\\exports). Returns the full path written.")]
     public static string ExportSolution(
-        ServiceClient client,
         [Description("Unique name of the solution to export.")] string uniqueName,
         [Description("Optional bare file name (no directory parts), e.g. 'MySolution.zip'. Defaults to '<uniqueName>.zip'.")] string? fileName = null,
         [Description("Export as managed. Default false (unmanaged).")] bool managed = false)
     {
+        var client = DataverseConnection.Current;
         fileName ??= $"{uniqueName}{(managed ? "_managed" : "")}.zip";
         if (string.IsNullOrWhiteSpace(fileName) || fileName != Path.GetFileName(fileName))
         {
@@ -81,9 +80,9 @@ public static class SolutionTools
 
     [McpServerTool(Name = "d365_publish", Destructive = false, Idempotent = true), Description("Publish specific tables (entities) by logical name. Preferred way to publish after metadata changes (e.g. d365_create_column) — publishes only what changed. Pass one or more comma-separated table logical names.")]
     public static string Publish(
-        ServiceClient client,
         [Description("Comma-separated table logical names to publish, e.g. 'account,contact'.")] string tables)
     {
+        var client = DataverseConnection.Current;
         WriteGuard.Ensure(client, "d365_publish");
         var names = tables.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (names.Length == 0)
@@ -110,8 +109,9 @@ public static class SolutionTools
     }
 
     [McpServerTool(Name = "d365_publish_all", Destructive = false, Idempotent = true), Description("Publish ALL customizations in the environment. Heavier fallback — prefer d365_publish to publish only the tables you changed.")]
-    public static string PublishAll(ServiceClient client)
+    public static string PublishAll()
     {
+        var client = DataverseConnection.Current;
         WriteGuard.Ensure(client, "d365_publish_all");
         client.Execute(new PublishAllXmlRequest());
         return Json(new { published = true });

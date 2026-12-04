@@ -18,11 +18,11 @@ public static class DataTools
 {
     [McpServerTool(Name = "d365_fetchxml", ReadOnly = true), Description("Run a FetchXML query. Returns at most maxRows records (default 50) unless the query sets its own count/top. While moreRecords is true, call again with the next page.")]
     public static string FetchXml(
-        ServiceClient client,
         [Description("A complete FetchXML query string.")] string fetchXml,
         [Description("Row cap applied when the query has no count/top of its own. Default 50.")] int maxRows = 50,
         [Description("1-based page number for paging through results. Default 1.")] int page = 1)
     {
+        var client = DataverseConnection.Current;
         var doc = XDocument.Parse(fetchXml);
         var fetch = doc.Root;
         if (fetch is null || fetch.Name.LocalName != "fetch")
@@ -50,11 +50,11 @@ public static class DataTools
 
     [McpServerTool(Name = "d365_get_record", ReadOnly = true), Description("Retrieve a single record by table logical name and id. Prefer passing specific columns — omitting them returns every column on the record.")]
     public static string GetRecord(
-        ServiceClient client,
         [Description("Table logical name, e.g. 'account'.")] string table,
         [Description("Record GUID.")] string id,
         [Description("Comma-separated column logical names, e.g. 'name,telephone1'. Omit to return all columns (can be large).")] string? columns = null)
     {
+        var client = DataverseConnection.Current;
         var columnSet = string.IsNullOrWhiteSpace(columns)
             ? new ColumnSet(true)
             : new ColumnSet(columns.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
@@ -65,10 +65,10 @@ public static class DataTools
 
     [McpServerTool(Name = "d365_create_record", Destructive = false, Idempotent = false), Description("Create a record. Values are converted to the correct Dataverse types using table metadata. Lookups: pass {\"logicalName\":\"account\",\"id\":\"<guid>\"} (a bare GUID string works when the lookup has a single target table). Option sets: pass the numeric value. Returns the new record id.")]
     public static string CreateRecord(
-        ServiceClient client,
         [Description("Table logical name, e.g. 'account'.")] string table,
         [Description("JSON object of column logical names to values, e.g. {\"name\":\"Contoso\",\"numberofemployees\":500}.")] string valuesJson)
     {
+        var client = DataverseConnection.Current;
         WriteGuard.Ensure(client, "d365_create_record");
         var entity = new Entity(table);
         ApplyValues(client, entity, valuesJson);
@@ -78,11 +78,11 @@ public static class DataTools
 
     [McpServerTool(Name = "d365_update_record", Destructive = true, Idempotent = true), Description("Update a record by id. Changed columns are converted to the correct Dataverse types using table metadata (lookups as {\"logicalName\":\"...\",\"id\":\"...\"}, option sets as numeric values). Pass null to clear a column.")]
     public static string UpdateRecord(
-        ServiceClient client,
         [Description("Table logical name.")] string table,
         [Description("Record GUID.")] string id,
         [Description("JSON object of column logical names to new values.")] string valuesJson)
     {
+        var client = DataverseConnection.Current;
         WriteGuard.Ensure(client, "d365_update_record");
         var entity = new Entity(table) { Id = ParseId(id) };
         ApplyValues(client, entity, valuesJson);
@@ -92,10 +92,10 @@ public static class DataTools
 
     [McpServerTool(Name = "d365_delete_record", Destructive = true, Idempotent = true), Description("Delete a record by table logical name and id. This is permanent.")]
     public static string DeleteRecord(
-        ServiceClient client,
         [Description("Table logical name.")] string table,
         [Description("Record GUID.")] string id)
     {
+        var client = DataverseConnection.Current;
         WriteGuard.Ensure(client, "d365_delete_record");
         client.Delete(table, ParseId(id));
         return Json(new { deleted = true, table, id });
@@ -127,16 +127,18 @@ public static class DataTools
 
     private static Dictionary<string, AttributeMetadata> GetAttributes(ServiceClient client, string table, bool refresh = false)
     {
+        // Keyed per org: the same table differs between environments.
+        var key = $"{client.ConnectedOrgId}:{table}";
         if (refresh)
         {
-            MetadataCache.TryRemove(table, out _);
+            MetadataCache.TryRemove(key, out _);
         }
 
-        return MetadataCache.GetOrAdd(table, t =>
+        return MetadataCache.GetOrAdd(key, _ =>
         {
             var resp = (RetrieveEntityResponse)client.Execute(new RetrieveEntityRequest
             {
-                LogicalName = t,
+                LogicalName = table,
                 EntityFilters = EntityFilters.Attributes,
                 RetrieveAsIfPublished = true
             });

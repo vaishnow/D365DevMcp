@@ -2,7 +2,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
-using Microsoft.PowerPlatform.Dataverse.Client;
 using D365DevMcp;
 
 var builder = Host.CreateApplicationBuilder(args);
@@ -13,9 +12,8 @@ builder.Logging.AddConsole(consoleLogOptions =>
     consoleLogOptions.LogToStandardErrorThreshold = LogLevel.Trace;
 });
 
-// One connected Dataverse client for the process, created lazily on first tool call.
-builder.Services.AddSingleton<ServiceClient>(_ => DataverseConnection.Create());
-
+// Dataverse clients live in DataverseConnection (one per environment, created lazily), not DI:
+// the active one can switch mid-session and must not be disposed with a request scope.
 builder.Services
     .AddMcpServer()
     .WithStdioServerTransport()
@@ -32,7 +30,7 @@ if (DataverseConnection.IsInteractiveOAuth)
     {
         try
         {
-            app.Services.GetRequiredService<ServiceClient>();
+            _ = DataverseConnection.Current;
             logger.LogInformation("Dataverse connection ready.");
         }
         catch (Exception ex)

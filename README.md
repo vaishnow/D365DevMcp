@@ -27,6 +27,8 @@ DATAVERSE_CONNECTION_STRING=AuthType=ClientSecret;Url=https://YOURORG.crm.dynami
 | `Certificate` | `DATAVERSE_URL`, `DATAVERSE_CLIENT_ID`, `DATAVERSE_CERT_THUMBPRINT` |
 | `OAuth` (interactive) | `DATAVERSE_URL`, `DATAVERSE_USERNAME` |
 
+**Multiple environments:** instead of `DATAVERSE_URL`, set `DATAVERSE_ENVIRONMENTS=dev=https://dev.crm.dynamics.com;qa=https://qa.crm.dynamics.com`. The first entry is the default; `d365_use_environment` switches. Each MCP client session runs its own server process, so the choice is per session. Auth and write-safety variables apply to every environment, and one interactive sign-in (token cache) covers all environments in the tenant. `DATAVERSE_CONNECTION_STRING` stays single-environment.
+
 ## Build and run
 
 ```
@@ -66,6 +68,8 @@ For distribution, run `dotnet publish` and point `command` at the built executab
 | Tool | Purpose | Key parameters |
 | --- | --- | --- |
 | `d365_whoami` | Confirm signed-in user, environment, and write-guard status | — |
+| `d365_list_environments` | List configured environments and which is active for this session | - |
+| `d365_use_environment` | Switch this session to another configured environment | `name` |
 | `d365_list_tables` | List tables (entities) | `filter?` |
 | `d365_get_table` | Get one table with its columns | `logicalName` |
 | `d365_create_column` | Add a column (String/Integer/Boolean/DateTime/Decimal/Money) | `tableLogicalName`, `schemaName`, `displayName`, `columnType`, `description?`, `maxLength?`, `required?`, `solution?` |

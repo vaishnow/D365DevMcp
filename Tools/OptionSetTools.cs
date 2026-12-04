@@ -14,13 +14,13 @@ public static class OptionSetTools
 {
     [McpServerTool(Name = "d365_create_global_optionset", Destructive = false, Idempotent = false), Description("Create a global choice (option set) with one or more initial options. Run d365_publish_all afterward to surface it in the UI. Returns the new option-set id and the value assigned to each option (Dataverse auto-assigns values you omit).")]
     public static string CreateGlobalOptionSet(
-        ServiceClient client,
         [Description("Schema name of the global choice including the publisher prefix, e.g. 'new_status'.")] string name,
         [Description("Display label shown in the UI, e.g. 'Status'.")] string displayName,
         [Description("Initial options as a JSON array, e.g. [{\"label\":\"Open\"},{\"label\":\"Closed\",\"value\":100000001}]. Omit an option's value to let Dataverse auto-assign one using the publisher prefix.")] string options,
         [Description("Optional description for the choice.")] string? description = null,
         [Description("Optional unmanaged solution unique name to add this choice to. Omit to leave it only in the Default solution.")] string? solution = null)
     {
+        var client = DataverseConnection.Current;
         WriteGuard.Ensure(client, "d365_create_global_optionset");
 
         var logicalName = name.ToLowerInvariant();
@@ -80,13 +80,13 @@ public static class OptionSetTools
 
     [McpServerTool(Name = "d365_add_optionset_value", Destructive = false, Idempotent = false), Description("Add one option to an existing global choice. Run d365_publish_all afterward. Returns the value assigned to the new option.")]
     public static string AddOptionSetValue(
-        ServiceClient client,
         [Description("Schema name of the existing global choice, e.g. 'new_status'.")] string optionSetName,
         [Description("Display label of the new option, e.g. 'In Progress'.")] string label,
         [Description("Optional explicit integer value. Omit to let Dataverse auto-assign one using the publisher prefix.")] int? value = null,
         [Description("Optional description for the option.")] string? description = null,
         [Description("Optional unmanaged solution unique name to add the change to.")] string? solution = null)
     {
+        var client = DataverseConnection.Current;
         WriteGuard.Ensure(client, "d365_add_optionset_value");
 
         var request = new InsertOptionValueRequest
@@ -110,9 +110,9 @@ public static class OptionSetTools
 
     [McpServerTool(Name = "d365_get_optionset", ReadOnly = true), Description("Read a global choice (option set) and its options by schema name, e.g. 'new_status'. Works for global choices only — not local (column-level) choices. Returns each option's value and label.")]
     public static string GetOptionSet(
-        ServiceClient client,
         [Description("Schema name of the global choice, e.g. 'new_status'.")] string name)
     {
+        var client = DataverseConnection.Current;
         var (set, options) = ReadPicklist(client, name);
         return Json(new
         {

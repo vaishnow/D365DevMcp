@@ -9,6 +9,13 @@
     <AssemblyName>d365-developers-mcp</AssemblyName>
   </PropertyGroup>
 
+  <!-- The test project lives inside this project folder; keep its sources out of the server build. -->
+  <ItemGroup>
+    <Compile Remove="Tests/**" />
+    <None Remove="Tests/**" />
+    <InternalsVisibleTo Include="D365DevMcp.Tests" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="ModelContextProtocol" Version="1.4.0" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.8" />

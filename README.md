@@ -33,6 +33,7 @@ DATAVERSE_CONNECTION_STRING=AuthType=ClientSecret;Url=https://YOURORG.crm.dynami
 
 ```
 dotnet build
+dotnet test Tests/D365DevMcp.Tests
 dotnet run
 ```
 
@@ -71,7 +72,8 @@ For distribution, run `dotnet publish` and point `command` at the built executab
 | `d365_list_environments` | List configured environments and which is active for this session | - |
 | `d365_use_environment` | Switch this session to another configured environment | `name` |
 | `d365_list_tables` | List tables (entities) | `filter?` |
-| `d365_get_table` | Get one table with its columns | `logicalName` |
+| `d365_get_table` | Get one table with its columns (type, required level, lookup targets) | `logicalName` |
+| `d365_get_column` | Full detail for one column: flags, limits, formula, lookup targets, every option value with labels in all languages (local/global choices, statuscode/statecode); `{exists:false}` if missing | `table`, `column` |
 | `d365_create_column` | Add a column (String/Integer/Boolean/DateTime/Decimal/Money) | `tableLogicalName`, `schemaName`, `displayName`, `columnType`, `description?`, `maxLength?`, `required?`, `solution?` |
 | `d365_create_global_optionset` | Create a global choice with initial options | `name`, `displayName`, `options`, `description?`, `solution?` |
 | `d365_add_optionset_value` | Add one option to an existing global choice | `optionSetName`, `label`, `value?`, `description?`, `solution?` |
@@ -86,19 +88,26 @@ For distribution, run `dotnet publish` and point `command` at the built executab
 | `d365_publish` | Publish specific tables (preferred) | `tables` |
 | `d365_publish_all` | Publish all customizations (fallback) | — |
 | `d365_retrieve_full_ribbon` | Write the full merged ribbon XML (entity/application) to disk | `entityName?`, `scope?`, `locationFilter?` |
+| `d365_plugin_trace_logs` | Recent plug-in trace logs: org trace setting, summary per plug-in/message/table, logs grouped per correlation id | `typeNameContains?`, `entity?`, `message?`, `sinceMinutes?`, `errorsOnly?`, `correlationId?`, `top?`, `maxChars?` |
+| `d365_list_plugin_steps` | Registered plug-in/webhook steps in execution order, with filtering attributes and images (`stepId` matches trace logs) | `table?`, `message?`, `typeNameContains?`, `includeDisabled?`, `includeSystem?`, `maxRows?` |
 
 Notes: `d365_fetchxml` caps results at 50 rows unless the query sets its own `count`/`top`; pass `page` while `moreRecords` is true. `d365_export_solution` writes only inside `DATAVERSE_EXPORT_DIR` (default: `%LOCALAPPDATA%\d365-developers-mcp\exports`). Read results include a `label` next to the raw value for option sets, lookups, money, dates, and booleans (from Dataverse formatted values). `d365_retrieve_full_ribbon` writes pretty-printed ribbon XML under `./instance/<entity>/` or `./instance/application/` and returns only paths + summary counts.
 
 ## Write safety
 
-Mutating tools (`d365_create_column`, `d365_create_record`, `d365_update_record`, `d365_delete_record`, `d365_publish`, `d365_publish_all`) are gated. Reads and `d365_export_solution` are never blocked. Run `d365_whoami` to see the current status.
+Mutating tools (`d365_create_column`, `d365_create_record`, `d365_update_record`, `d365_delete_record`, `d365_create_global_optionset`, `d365_add_optionset_value`, `d365_publish`, `d365_publish_all`) are gated. Reads and `d365_export_solution` are never blocked. With `DATAVERSE_READONLY` set, the mutating tools are also hidden from the tool list. Run `d365_whoami` (or `d365_list_environments`, which shows `writable` per environment) to see the current status.
+
+Order of checks: `DATAVERSE_READONLY` first; then, if set, `DATAVERSE_WRITE_ENVIRONMENTS` alone decides; otherwise the production guard.
 
 | Variable | Effect |
 | --- | --- |
-| `DATAVERSE_READONLY` | Truthy (`1`/`true`/`yes`/`on`) blocks every mutating tool. |
+| `DATAVERSE_READONLY` | Truthy (`1`/`true`/`yes`/`on`) blocks every mutating tool and hides it from the tool list. Always wins. |
+| `DATAVERSE_WRITE_ENVIRONMENTS` | Comma-separated environment names from `DATAVERSE_ENVIRONMENTS` (e.g. `dev`) that may take writes. When set, every other environment is read-only and the production guard below is skipped. Unknown names are an error. Recommended over the heuristic. |
 | `DATAVERSE_PRODUCTION` | Forces the environment's production flag (`true`/`false`). When unset, production is inferred by the URL-host heuristic (if enabled). |
-| `DATAVERSE_PROD_HEURISTIC` | Toggles the URL-host heuristic. On by default; set falsy (`0`/`false`/`no`/`off`) to disable. When enabled, any of `dev`/`test`/`uat`/`sandbox`/`qa`/`staging`/`demo`/`trial`/`preview` in the host ⇒ non-production, otherwise production. With it disabled and no explicit `DATAVERSE_PRODUCTION`, the environment is treated as production (fail safe). An unknown URL is always treated as production. |
+| `DATAVERSE_PROD_HEURISTIC` | Toggles the URL-host heuristic. On by default; set falsy (`0`/`false`/`no`/`off`) to disable. When enabled, the first DNS label is split on `-` and any whole token `dev`/`test`/`uat`/`sandbox`/`sbox`/`qa`/`staging`/`stg`/`demo`/`trial`/`preview` marks it non-production (`dev-crm-contoso` is non-production; `devcontoso` is production). With it disabled and no explicit `DATAVERSE_PRODUCTION`, the environment is treated as production (fail safe). An unknown URL is always treated as production. |
 | `DATAVERSE_ALLOW_PROD_WRITES` | Truthy allows mutating tools to run against a production environment. Without it, writes to production are blocked. |
+
+Tool errors reach the client as readable text: the active environment, the Dataverse message and error code, a hint for common codes (missing record/column, privileges, throttling) and the tail of any plug-in trace. No stack traces.
 
 Dataverse exposes no production/sandbox marker on the Organization service, so the type is inferred unless you set `DATAVERSE_PRODUCTION`. Pass `solution` to `d365_create_column` to also add the new column to a specific unmanaged solution; otherwise it lands only in the Default solution.
 
@@ -107,4 +116,5 @@ Dataverse exposes no production/sandbox marker on the Organization service, so t
 - **Writes are typed via table metadata.** Lookups take `{"logicalName":"account","id":"<guid>"}` (a bare GUID works for single-target lookups); option sets take the numeric value. Exotic column types (file, image, party list) throw a clear error.
 - **Queries are FetchXML-based.** There is no OData query wrapper. FetchXML covers filters, joins, ordering, and aggregates.
 - **`d365_create_column` covers six column types.** Creating tables and relationships is not included yet.
-- **Global option sets: create, add option, and read are supported.** Renaming the choice and editing/removing/reordering options are not included yet; local (column-level) choices are not covered by these tools.
+- **Global option sets: create, add option, and read are supported.** Renaming the choice and editing/removing/reordering options are not included yet. Local (column-level) choices can be read with `d365_get_column` but not changed.
+- **Plug-in steps:** `includeSystem=false` keeps registrable stages and non-`Microsoft.*` assemblies, so a few first-party steps with other assembly names can still appear. Flows and classic workflows are not listed.

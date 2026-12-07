@@ -13,7 +13,9 @@ namespace D365DevMcp;
 /// </summary>
 internal static class DataverseConnection
 {
-    private static readonly Dictionary<string, string> Urls = ParseEnvironments();
+    private static readonly Dictionary<string, string> Urls = ParseEnvironments(
+        Environment.GetEnvironmentVariable("DATAVERSE_ENVIRONMENTS"),
+        Environment.GetEnvironmentVariable("DATAVERSE_URL"));
     private static readonly ConcurrentDictionary<string, Lazy<ServiceClient>> Clients =
         new(StringComparer.OrdinalIgnoreCase);
 
@@ -52,14 +54,14 @@ internal static class DataverseConnection
         }
     }
 
-    private static Dictionary<string, string> ParseEnvironments()
+    /// <summary>Parses "name=url;name=url" (DATAVERSE_ENVIRONMENTS); unset falls back to one "default" env.</summary>
+    internal static Dictionary<string, string> ParseEnvironments(string? raw, string? fallbackUrl)
     {
         var urls = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var raw = Environment.GetEnvironmentVariable("DATAVERSE_ENVIRONMENTS");
         if (string.IsNullOrWhiteSpace(raw))
         {
             // shortcut: DATAVERSE_CONNECTION_STRING stays single-env; use DATAVERSE_ENVIRONMENTS for several.
-            urls["default"] = Environment.GetEnvironmentVariable("DATAVERSE_URL") ?? "";
+            urls["default"] = fallbackUrl ?? "";
             return urls;
         }
 
@@ -75,6 +77,7 @@ internal static class DataverseConnection
         }
         return urls;
     }
+
     /// <summary>
     /// True when configuration selects the interactive OAuth flow (browser sign-in),
     /// i.e. AuthType=OAuth with no password and no explicit connection string.

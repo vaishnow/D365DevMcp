@@ -29,7 +29,8 @@ public static class DiagnosticsTools
             // Identity confirmation still works from the ids alone; name is best-effort.
         }
 
-        var isProduction = WriteGuard.IsProduction(client);
+        var env = DataverseConnection.Active;
+        var host = client.ConnectedOrgUriActual?.Host;
         return Json(new
         {
             user = new
@@ -41,7 +42,7 @@ public static class DiagnosticsTools
             },
             environment = new
             {
-                name = DataverseConnection.Active,
+                name = env,
                 organizationId = who.OrganizationId,
                 friendlyName = client.ConnectedOrgFriendlyName,
                 uniqueName = client.ConnectedOrgUniqueName,
@@ -50,22 +51,24 @@ public static class DiagnosticsTools
             guard = new
             {
                 readOnly = WriteGuard.ReadOnly,
-                isProduction,
+                writeEnvironments = WriteGuard.WriteEnvironments,
+                isProduction = WriteGuard.IsProduction(host),
                 heuristicEnabled = WriteGuard.HeuristicEnabled,
                 prodWritesAllowed = WriteGuard.ProdWritesAllowed,
-                writesAllowed = !WriteGuard.ReadOnly && (!isProduction || WriteGuard.ProdWritesAllowed)
+                writesAllowed = WriteGuard.WritesAllowed(env, host)
             }
         });
     }
 
-    [McpServerTool(Name = "d365_list_environments", ReadOnly = true), Description("List the configured Dataverse environments (name, url), which one is active for this session, and which are already connected. Switch with d365_use_environment.")]
+    [McpServerTool(Name = "d365_list_environments", ReadOnly = true), Description("List the configured Dataverse environments (name, url), which one is active for this session, which are already connected, and which accept writes under the current write guard. Switch with d365_use_environment.")]
     public static string ListEnvironments() =>
         Json(DataverseConnection.Environments.Select(e => new
         {
             name = e.Key,
             url = e.Value,
             active = string.Equals(e.Key, DataverseConnection.Active, StringComparison.OrdinalIgnoreCase),
-            connected = DataverseConnection.IsConnected(e.Key)
+            connected = DataverseConnection.IsConnected(e.Key),
+            writable = WriteGuard.WritesAllowed(e.Key, WriteGuard.HostOf(e.Value))
         }));
 
     [McpServerTool(Name = "d365_use_environment", Destructive = false, Idempotent = true), Description("Switch this session to another configured Dataverse environment by name (see d365_list_environments). Connects first; on failure the session stays on its current environment. All later d365_* calls in this session use the new environment.")]

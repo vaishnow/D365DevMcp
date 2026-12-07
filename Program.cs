@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using ModelContextProtocol;
 using ModelContextProtocol.Server;
 using D365DevMcp;
 
@@ -17,7 +18,34 @@ builder.Logging.AddConsole(consoleLogOptions =>
 builder.Services
     .AddMcpServer()
     .WithStdioServerTransport()
-    .WithToolsFromAssembly();
+    .WithToolsFromAssembly()
+    .WithRequestFilters(filters =>
+    {
+        // The SDK forwards only McpException text to the client; translate everything else
+        // (validation errors, Dataverse faults) so the model sees what actually went wrong.
+        filters.AddCallToolFilter(next => async (request, cancellationToken) =>
+        {
+            try
+            {
+                return await next(request, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not McpException and not OperationCanceledException)
+            {
+                throw new McpException(ErrorText.Describe(ex, DataverseConnection.Active), ex);
+            }
+        });
+
+        // Read-only sessions don't see write tools at all (WriteGuard.Ensure still enforces).
+        filters.AddListToolsFilter(next => async (request, cancellationToken) =>
+        {
+            var result = await next(request, cancellationToken);
+            if (WriteGuard.ReadOnly)
+            {
+                result.Tools = result.Tools.Where(t => !WriteGuard.GuardedTools.Contains(t.Name)).ToList();
+            }
+            return result;
+        });
+    });
 
 var app = builder.Build();
 

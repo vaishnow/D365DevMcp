@@ -125,7 +125,7 @@ public static class DataTools
         }
     }
 
-    private static Dictionary<string, AttributeMetadata> GetAttributes(ServiceClient client, string table, bool refresh = false)
+    internal static Dictionary<string, AttributeMetadata> GetAttributes(ServiceClient client, string table, bool refresh = false)
     {
         // Keyed per org: the same table differs between environments.
         var key = $"{client.ConnectedOrgId}:{table}";
@@ -146,7 +146,7 @@ public static class DataTools
         });
     }
 
-    private static object? ConvertValue(AttributeMetadata meta, JsonElement element)
+    internal static object? ConvertValue(AttributeMetadata meta, JsonElement element)
     {
         if (element.ValueKind == JsonValueKind.Null)
         {
@@ -232,7 +232,7 @@ public static class DataTools
             ? guid
             : throw new ArgumentException($"Column '{column}' expects a GUID string.");
 
-    private static Dictionary<string, object?> ToDict(Entity entity)
+    internal static Dictionary<string, object?> ToDict(Entity entity)
     {
         var dict = new Dictionary<string, object?>
         {
@@ -251,7 +251,7 @@ public static class DataTools
         return dict;
     }
 
-    private static object? Flatten(object? value) => value switch
+    internal static object? Flatten(object? value) => value switch
     {
         AliasedValue aliased => Flatten(aliased.Value),
         EntityReference reference => new { id = reference.Id, logicalName = reference.LogicalName, name = reference.Name },

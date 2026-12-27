@@ -1,5 +1,6 @@
 using System.ServiceModel;
 using System.Text.Json;
+using System.Xml.Linq;
 using D365DevMcp.Tools;
 using Microsoft.Xrm.Sdk;
 using Microsoft.Xrm.Sdk.Metadata;
@@ -24,6 +25,11 @@ public class ParseEnvironmentsTests
         Assert.Equal("https://x.crm.dynamics.com", Assert.Single(envs).Value);
         Assert.True(envs.ContainsKey("default"));
     }
+
+    [Fact]
+    public void Resolve_unknown_environment_lists_configured_names() =>
+        Assert.Contains("Configured: dev, qa, prod",
+            Assert.Throws<ArgumentException>(() => DataverseConnection.Resolve("typo")).Message);
 
     [Theory]
     [InlineData("dev")]
@@ -100,3 +106,53 @@ public class ConvertValueTests
         Assert.Throws<ArgumentException>(() =>
             DataTools.ConvertValue(new DateTimeAttributeMetadata { LogicalName = "md_start" }, Json("20260101")));
 }
+
+public class PrepareFetchTests
+{
+    [Fact]
+    public void Default_count_is_clamped_and_paging_attributes_applied()
+    {
+        var fetch = XElement.Parse(DataTools.PrepareFetch(
+            "<fetch><entity name='account'/></fetch>", maxRows: 99999, page: 2, pagingCookie: "<cookie page=\"1\"/>"));
+        Assert.Equal("5000", fetch.Attribute("count")?.Value);
+        Assert.Equal("2", fetch.Attribute("page")?.Value);
+        Assert.Equal("<cookie page=\"1\"/>", fetch.Attribute("paging-cookie")?.Value);
+    }
+
+    [Fact]
+    public void Query_count_is_kept() =>
+        Assert.Equal("10", XElement.Parse(DataTools.PrepareFetch(
+            "<fetch count='10'><entity name='account'/></fetch>", 50, 1, null)).Attribute("count")?.Value);
+
+    [Theory]
+    [InlineData("<fetch top='5'><entity name='account'/></fetch>")]
+    [InlineData("<fetch aggregate='true'><entity name='account'/></fetch>")]
+    public void Paging_a_top_or_aggregate_query_throws(string query) =>
+        Assert.Throws<ArgumentException>(() => DataTools.PrepareFetch(query, 50, 2, null));
+
+    [Fact]
+    public void Non_fetch_root_throws() =>
+        Assert.Throws<ArgumentException>(() => DataTools.PrepareFetch("<query/>", 50, 1, null));
+}
+
+public class SystemJobMessageTests
+{
+    private const string Header = "Plugin Trace:\r\n\r\n[My.Assembly: My.Plugin]\r\n[0000: My.Plugin: Update of contact]\r\n";
+
+    [Fact]
+    public void Error_comes_first_and_own_bracketed_trace_lines_are_kept()
+    {
+        var (error, trace) = PluginTools.SplitJobMessage(Header + "[INFO] loaded offer\r\n\r\nError Message:\r\n\r\nBoom");
+        Assert.Equal("Boom", error);
+        Assert.Equal("[INFO] loaded offer", trace);
+    }
+
+    [Fact]
+    public void Headers_only_means_no_trace() =>
+        Assert.Null(PluginTools.SplitJobMessage(Header + "\r\nError Message:\r\nBoom").trace);
+
+    [Fact]
+    public void Message_without_marker_is_the_error() =>
+        Assert.Equal(("Timeout", (string?)null), PluginTools.SplitJobMessage("Timeout"));
+}
+

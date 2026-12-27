@@ -1,3 +1,4 @@
+using D365DevMcp.Tools;
 using Xunit;
 
 namespace D365DevMcp.Tests;
@@ -57,9 +58,61 @@ public class WriteGuardTests
             Assert.False(WriteGuard.WritesAllowed("qa", "qa-crm-contoso.crm.dynamics.com")));
     }
 
+    [Fact]
+    public void Ensure_blocks_before_connecting_and_rejects_unguarded_tools()
+    {
+        // Active is "dev" (first configured); a blocked write must fail without a sign-in attempt.
+        WithEnv(new() { ["DATAVERSE_READONLY"] = "true" }, () =>
+            Assert.Contains("DATAVERSE_READONLY", Assert.Throws<InvalidOperationException>(
+                () => WriteGuard.Ensure("d365_delete_record")).Message));
+        WithEnv(new() { ["DATAVERSE_WRITE_ENVIRONMENTS"] = "qa" }, () =>
+            Assert.Contains("'dev' is not in DATAVERSE_WRITE_ENVIRONMENTS", Assert.Throws<InvalidOperationException>(
+                () => WriteGuard.Ensure("d365_publish")).Message));
+        Assert.Contains("missing from WriteGuard.GuardedTools",
+            Assert.Throws<InvalidOperationException>(() => WriteGuard.Ensure("d365_fetchxml")).Message);
+    }
+
+    [Theory]
+    [InlineData("md")]
+    [InlineData("md_")]
+    public void Required_prefix_accepts_either_form_and_ignores_case(string configured) =>
+        WithEnv(new() { ["DATAVERSE_REQUIRED_PREFIX"] = configured }, () =>
+        {
+            WriteGuard.EnsureSchemaStandards("MD_Status", null);
+            Assert.Throws<ArgumentException>(() => WriteGuard.EnsureSchemaStandards("new_Status", null));
+            Assert.Throws<ArgumentException>(() => WriteGuard.EnsureSchemaStandards("mdStatus", null));
+        });
+
+    [Fact]
+    public void Schema_standards_are_off_when_unset() =>
+        WithEnv(new(), () => WriteGuard.EnsureSchemaStandards("new_Status", null));
+
+    [Fact]
+    public void Schema_tools_enforce_the_configured_standards()
+    {
+        // READONLY backs this up: if a tool skipped the check, it would be blocked, never sign in or write.
+        WithEnv(new() { ["DATAVERSE_READONLY"] = "true", ["DATAVERSE_REQUIRED_PREFIX"] = "md", ["DATAVERSE_REQUIRE_SOLUTION"] = "true" }, () =>
+        {
+            Assert.Contains("'md_'", Assert.Throws<ArgumentException>(
+                () => MetadataTools.CreateColumn("account", "new_X", "X", "String", solution: "Core")).Message);
+            Assert.Contains("'md_'", Assert.Throws<ArgumentException>(
+                () => OptionSetTools.CreateGlobalOptionSet("new_x", "X", "[]", solution: "Core")).Message);
+            Assert.Contains("'solution'", Assert.Throws<ArgumentException>(
+                () => MetadataTools.CreateColumn("account", "md_X", "X", "String")).Message);
+            Assert.Contains("'solution'", Assert.Throws<ArgumentException>(
+                () => OptionSetTools.CreateGlobalOptionSet("md_x", "X", "[]", solution: "Default")).Message);
+            Assert.Contains("'solution'", Assert.Throws<ArgumentException>(
+                () => OptionSetTools.AddOptionSetValue("dvmc_legacy", "X")).Message);
+            // Compliant (and a legacy choice with a solution): passes the standards, stops at READONLY.
+            Assert.Throws<InvalidOperationException>(() => MetadataTools.CreateColumn("account", "md_X", "X", "String", solution: "Core"));
+            Assert.Throws<InvalidOperationException>(() => OptionSetTools.AddOptionSetValue("dvmc_legacy", "X", solution: "Core"));
+        });
+    }
+
     // Guard variables are process-wide; xUnit runs a class's tests sequentially, so set and restore here.
     private static readonly string[] GuardVariables =
-        ["DATAVERSE_READONLY", "DATAVERSE_WRITE_ENVIRONMENTS", "DATAVERSE_PRODUCTION", "DATAVERSE_ALLOW_PROD_WRITES", "DATAVERSE_PROD_HEURISTIC"];
+        ["DATAVERSE_READONLY", "DATAVERSE_WRITE_ENVIRONMENTS", "DATAVERSE_PRODUCTION", "DATAVERSE_ALLOW_PROD_WRITES", "DATAVERSE_PROD_HEURISTIC",
+         "DATAVERSE_REQUIRED_PREFIX", "DATAVERSE_REQUIRE_SOLUTION"];
 
     private static void WithEnv(Dictionary<string, string> values, Action test)
     {

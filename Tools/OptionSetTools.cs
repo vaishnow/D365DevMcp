@@ -6,6 +6,7 @@ using Microsoft.Xrm.Sdk;
 using Microsoft.Xrm.Sdk.Messages;
 using Microsoft.Xrm.Sdk.Metadata;
 using ModelContextProtocol.Server;
+using static D365DevMcp.ToolJson;
 
 namespace D365DevMcp.Tools;
 
@@ -18,10 +19,10 @@ public static class OptionSetTools
         [Description("Display label shown in the UI, e.g. 'Status'.")] string displayName,
         [Description("Initial options as a JSON array, e.g. [{\"label\":\"Open\"},{\"label\":\"Closed\",\"value\":100000001}]. Omit an option's value to let Dataverse auto-assign one using the publisher prefix.")] string options,
         [Description("Optional description for the choice.")] string? description = null,
-        [Description("Optional unmanaged solution unique name to add this choice to. Omit to leave it only in the Default solution.")] string? solution = null)
+        [Description("Optional unmanaged solution unique name to add this choice to. Omit to leave it only in the Default solution, unless the server requires a solution.")] string? solution = null)
     {
-        var client = DataverseConnection.Current;
-        WriteGuard.Ensure(client, "d365_create_global_optionset");
+        WriteGuard.EnsureSchemaStandards(name, solution);
+        var client = WriteGuard.Ensure("d365_create_global_optionset");
 
         var logicalName = name.ToLowerInvariant();
         if (!Regex.IsMatch(logicalName, "^[a-z0-9_]+$"))
@@ -84,10 +85,10 @@ public static class OptionSetTools
         [Description("Display label of the new option, e.g. 'In Progress'.")] string label,
         [Description("Optional explicit integer value. Omit to let Dataverse auto-assign one using the publisher prefix.")] int? value = null,
         [Description("Optional description for the option.")] string? description = null,
-        [Description("Optional unmanaged solution unique name to add the change to.")] string? solution = null)
+        [Description("Optional unmanaged solution unique name to add the change to. Can be required by the server.")] string? solution = null)
     {
-        var client = DataverseConnection.Current;
-        WriteGuard.Ensure(client, "d365_add_optionset_value");
+        WriteGuard.EnsureSchemaStandards(null, solution); // existing choice: its prefix may be legacy
+        var client = WriteGuard.Ensure("d365_add_optionset_value");
 
         var request = new InsertOptionValueRequest
         {
@@ -129,7 +130,7 @@ public static class OptionSetTools
     // so branch on OptionSetType before casting (a Boolean global choice is a different type).
     private static (OptionSetMetadata set, List<object> options) ReadPicklist(ServiceClient client, string name)
     {
-        var response = (RetrieveOptionSetResponse)client.Execute(new RetrieveOptionSetRequest { Name = name });
+        var response = (RetrieveOptionSetResponse)client.Execute(new RetrieveOptionSetRequest { Name = name, RetrieveAsIfPublished = true });
         var baseMeta = response.OptionSetMetadata;
         if (baseMeta.OptionSetType != OptionSetType.Picklist)
         {
@@ -151,7 +152,4 @@ public static class OptionSetTools
     private static string? LabelOf(Label? label) => label?.UserLocalizedLabel?.Label;
 
     private static Label Lbl(string text) => new(text, 1033);
-
-    private static string Json(object value) =>
-        JsonSerializer.Serialize(value, new JsonSerializerOptions { WriteIndented = true });
 }

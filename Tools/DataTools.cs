@@ -10,19 +10,37 @@ using Microsoft.Xrm.Sdk.Metadata;
 using Microsoft.Xrm.Sdk.Query;
 using ModelContextProtocol.Server;
 using D365DevMcp;
+using static D365DevMcp.ToolJson;
 
 namespace D365DevMcp.Tools;
 
 [McpServerToolType]
 public static class DataTools
 {
-    [McpServerTool(Name = "d365_fetchxml", ReadOnly = true), Description("Run a FetchXML query. Returns at most maxRows records (default 50) unless the query sets its own count/top. While moreRecords is true, call again with the next page.")]
+    [McpServerTool(Name = "d365_fetchxml", ReadOnly = true), Description("Run a FetchXML query. Returns {count, page, moreRecords, pagingCookie, records}; each record has id, logicalName and its columns, with option sets, lookups, money, dates and booleans as {value, label}. Returns at most maxRows records (default 50, max 5000) unless the query sets its own count/top. While moreRecords is true, call again with page + 1 and the returned pagingCookie. Paging does not apply to top or aggregate queries.")]
     public static string FetchXml(
         [Description("A complete FetchXML query string.")] string fetchXml,
-        [Description("Row cap applied when the query has no count/top of its own. Default 50.")] int maxRows = 50,
-        [Description("1-based page number for paging through results. Default 1.")] int page = 1)
+        [Description("Row cap (1-5000) applied when the query has no count/top of its own. Default 50.")] int maxRows = 50,
+        [Description("1-based page number for paging through results. Default 1.")] int page = 1,
+        [Description("pagingCookie from the previous page's result, passed with page + 1. Faster and more reliable than page alone on large tables.")] string? pagingCookie = null,
+        [Description("Optional environment name (see d365_list_environments) to query instead of the session's active one. Does not switch the session.")] string? environment = null)
     {
-        var client = DataverseConnection.Current;
+        var (_, client) = DataverseConnection.Resolve(environment);
+        var result = client.RetrieveMultiple(new FetchExpression(PrepareFetch(fetchXml, maxRows, page, pagingCookie)));
+        var records = result.Entities.Select(ToDict).ToList();
+        return Json(new
+        {
+            count = records.Count,
+            page,
+            moreRecords = result.MoreRecords,
+            pagingCookie = result.MoreRecords ? result.PagingCookie : null,
+            records
+        });
+    }
+
+    /// <summary>Validates the query and applies the default row cap and paging attributes.</summary>
+    internal static string PrepareFetch(string fetchXml, int maxRows, int page, string? pagingCookie)
+    {
         var doc = XDocument.Parse(fetchXml);
         var fetch = doc.Root;
         if (fetch is null || fetch.Name.LocalName != "fetch")
@@ -31,21 +49,29 @@ public static class DataTools
         }
 
         var isAggregate = string.Equals(fetch.Attribute("aggregate")?.Value, "true", StringComparison.OrdinalIgnoreCase);
-        if (!isAggregate && fetch.Attribute("top") is null)
+        var hasTop = fetch.Attribute("top") is not null;
+        if ((page > 1 || !string.IsNullOrWhiteSpace(pagingCookie)) && (isAggregate || hasTop))
         {
-            if (fetch.Attribute("count") is null)
-            {
-                fetch.SetAttributeValue("count", maxRows);
-            }
-            if (page > 1)
-            {
-                fetch.SetAttributeValue("page", page);
-            }
+            throw new ArgumentException("page and pagingCookie cannot be used with a top or aggregate query. Remove top (use count) to page.");
+        }
+        if (isAggregate || hasTop)
+        {
+            return doc.ToString(SaveOptions.DisableFormatting);
         }
 
-        var result = client.RetrieveMultiple(new FetchExpression(doc.ToString(SaveOptions.DisableFormatting)));
-        var records = result.Entities.Select(ToDict).ToList();
-        return Json(new { count = records.Count, page, moreRecords = result.MoreRecords, records });
+        if (fetch.Attribute("count") is null)
+        {
+            fetch.SetAttributeValue("count", Math.Clamp(maxRows, 1, 5000));
+        }
+        if (page > 1)
+        {
+            fetch.SetAttributeValue("page", page);
+        }
+        if (!string.IsNullOrWhiteSpace(pagingCookie))
+        {
+            fetch.SetAttributeValue("paging-cookie", pagingCookie);
+        }
+        return doc.ToString(SaveOptions.DisableFormatting);
     }
 
     [McpServerTool(Name = "d365_get_record", ReadOnly = true), Description("Retrieve a single record by table logical name and id. Prefer passing specific columns — omitting them returns every column on the record.")]
@@ -68,8 +94,7 @@ public static class DataTools
         [Description("Table logical name, e.g. 'account'.")] string table,
         [Description("JSON object of column logical names to values, e.g. {\"name\":\"Contoso\",\"numberofemployees\":500}.")] string valuesJson)
     {
-        var client = DataverseConnection.Current;
-        WriteGuard.Ensure(client, "d365_create_record");
+        var client = WriteGuard.Ensure("d365_create_record");
         var entity = new Entity(table);
         ApplyValues(client, entity, valuesJson);
         var id = client.Create(entity);
@@ -82,8 +107,7 @@ public static class DataTools
         [Description("Record GUID.")] string id,
         [Description("JSON object of column logical names to new values.")] string valuesJson)
     {
-        var client = DataverseConnection.Current;
-        WriteGuard.Ensure(client, "d365_update_record");
+        var client = WriteGuard.Ensure("d365_update_record");
         var entity = new Entity(table) { Id = ParseId(id) };
         ApplyValues(client, entity, valuesJson);
         client.Update(entity);
@@ -95,8 +119,7 @@ public static class DataTools
         [Description("Table logical name.")] string table,
         [Description("Record GUID.")] string id)
     {
-        var client = DataverseConnection.Current;
-        WriteGuard.Ensure(client, "d365_delete_record");
+        var client = WriteGuard.Ensure("d365_delete_record");
         client.Delete(table, ParseId(id));
         return Json(new { deleted = true, table, id });
     }
@@ -259,7 +282,4 @@ public static class DataTools
         Money money => money.Value,
         _ => value
     };
-
-    private static string Json(object value) =>
-        JsonSerializer.Serialize(value, new JsonSerializerOptions { WriteIndented = true });
 }

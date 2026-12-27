@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Data.Common;
 using Microsoft.PowerPlatform.Dataverse.Client;
 
 namespace D365DevMcp;
@@ -23,7 +24,7 @@ internal static class DataverseConnection
 
     public static string Active { get; private set; } = Urls.Keys.First();
 
-    public static ServiceClient Current => Get(Active);
+    public static ServiceClient Current => For(Active);
 
     public static bool IsConnected(string name) =>
         Clients.TryGetValue(name, out var lazy) && lazy.IsValueCreated;
@@ -31,15 +32,26 @@ internal static class DataverseConnection
     /// <summary>Connects to <paramref name="name"/> first, then makes it active.</summary>
     public static ServiceClient Use(string name)
     {
-        var key = Urls.Keys.FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase))
-            ?? throw new ArgumentException(
-                $"Unknown environment '{name}'. Configured: {string.Join(", ", Urls.Keys)}.");
-        var client = Get(key);
+        var (key, client) = Resolve(name);
         Active = key;
         return client;
     }
 
-    private static ServiceClient Get(string name)
+    /// <summary>
+    /// The configured environment name and its client for one call: <paramref name="environment"/>
+    /// when given (case-insensitive), else the active one. Does not change <see cref="Active"/>.
+    /// </summary>
+    public static (string Name, ServiceClient Client) Resolve(string? environment)
+    {
+        var key = string.IsNullOrWhiteSpace(environment)
+            ? Active
+            : Urls.Keys.FirstOrDefault(k => string.Equals(k, environment.Trim(), StringComparison.OrdinalIgnoreCase))
+                ?? throw new ArgumentException(
+                    $"Unknown environment '{environment}'. Configured: {string.Join(", ", Urls.Keys)}.");
+        return (key, For(key));
+    }
+
+    internal static ServiceClient For(string name)
     {
         var lazy = Clients.GetOrAdd(name, n => new Lazy<ServiceClient>(() => Create(Urls[n])));
         try
@@ -95,8 +107,9 @@ internal static class DataverseConnection
         var client = new ServiceClient(BuildConnectionString(url));
         if (!client.IsReady)
         {
-            throw new InvalidOperationException(
-                $"Dataverse connection failed: {client.LastError}");
+            var error = client.LastError;
+            client.Dispose();
+            throw new InvalidOperationException($"Dataverse connection to {url} failed: {error}");
         }
         return client;
     }
@@ -118,15 +131,15 @@ internal static class DataverseConnection
 
         return authType.ToLowerInvariant() switch
         {
-            "clientsecret" =>
-                $"AuthType=ClientSecret;Url={url};" +
-                $"ClientId={Require("DATAVERSE_CLIENT_ID")};" +
-                $"ClientSecret={Require("DATAVERSE_CLIENT_SECRET")};",
+            "clientsecret" => Join(
+                ("AuthType", "ClientSecret"), ("Url", url),
+                ("ClientId", Require("DATAVERSE_CLIENT_ID")),
+                ("ClientSecret", Require("DATAVERSE_CLIENT_SECRET"))),
 
-            "certificate" =>
-                $"AuthType=Certificate;Url={url};" +
-                $"ClientId={Require("DATAVERSE_CLIENT_ID")};" +
-                $"Thumbprint={Require("DATAVERSE_CERT_THUMBPRINT")};",
+            "certificate" => Join(
+                ("AuthType", "Certificate"), ("Url", url),
+                ("ClientId", Require("DATAVERSE_CLIENT_ID")),
+                ("Thumbprint", Require("DATAVERSE_CERT_THUMBPRINT"))),
 
             // User account (e.g. an admin). With a password set, signs in
             // non-interactively; without one, prompts interactively.
@@ -141,24 +154,36 @@ internal static class DataverseConnection
     // redirect, so http://localhost (the app:// sample URI is .NET Framework only).
     private static string BuildOAuth(string url)
     {
-        var connection =
-            $"AuthType=OAuth;Url={url};" +
-            $"Username={Require("DATAVERSE_USERNAME")};" +
-            "ClientId=51f81489-12ee-4a9e-aaae-a2591f45987d;" +
-            "RedirectUri=http://localhost;";
+        (string, string)[] connection =
+        [
+            ("AuthType", "OAuth"), ("Url", url),
+            ("Username", Require("DATAVERSE_USERNAME")),
+            ("ClientId", "51f81489-12ee-4a9e-aaae-a2591f45987d"),
+            ("RedirectUri", "http://localhost")
+        ];
 
         var password = Environment.GetEnvironmentVariable("DATAVERSE_PASSWORD");
         if (!string.IsNullOrWhiteSpace(password))
         {
             // Username/password (ROPC). Does NOT work with MFA or conditional access.
-            return connection + $"Password={password};LoginPrompt=Never;";
+            return Join([.. connection, ("Password", password), ("LoginPrompt", "Never")]);
         }
 
         // Interactive sign-in: supports MFA and conditional access. The persisted
-        // token cache means the user completes MFA once, not on every run.
-        return connection +
-            $"TokenCacheStorePath={TokenCachePath()};" +
-            "LoginPrompt=Auto;";
+        // token cache means the user completes MFA once, not on every run. The cache is
+        // looked up by Username, so signing in as another account prompts on every start.
+        return Join([.. connection, ("TokenCacheStorePath", TokenCachePath()), ("LoginPrompt", "Auto")]);
+    }
+
+    // Quotes values that contain ';', '=' or quotes (e.g. a client secret), which plain concatenation would break.
+    private static string Join(params (string Key, string Value)[] parts)
+    {
+        var builder = new DbConnectionStringBuilder();
+        foreach (var (key, value) in parts)
+        {
+            builder[key] = value;
+        }
+        return builder.ConnectionString;
     }
 
     private static string TokenCachePath()

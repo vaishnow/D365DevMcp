@@ -1,45 +1,46 @@
 using System.ComponentModel;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using Microsoft.Xrm.Sdk;
 using Microsoft.Xrm.Sdk.Messages;
 using Microsoft.Xrm.Sdk.Metadata;
 using ModelContextProtocol.Server;
 using D365DevMcp;
+using static D365DevMcp.ToolJson;
 
 namespace D365DevMcp.Tools;
 
 [McpServerToolType]
 public static class MetadataTools
 {
-    [McpServerTool(Name = "d365_list_tables", ReadOnly = true), Description("List Dataverse tables (entities), optionally filtered by a name substring. Returns logical name, display name, schema name, and key attributes.")]
+    [McpServerTool(Name = "d365_list_tables", ReadOnly = true), Description("List Dataverse tables (entities), optionally filtered by a name substring. Returns logical name, display name and custom flag, sorted by logical name; use d365_get_table for one table's details.")]
     public static string ListTables(
-        [Description("Optional case-insensitive substring matched against logical or display name. Omit to list all tables.")] string? filter = null)
+        [Description("Optional case-insensitive substring matched against logical or display name. Omit to list all tables.")] string? filter = null,
+        [Description("Maximum tables to return (1-1000). Default 200.")] int maxRows = 200)
     {
         var client = DataverseConnection.Current;
+        maxRows = Math.Clamp(maxRows, 1, 1000);
         var resp = (RetrieveAllEntitiesResponse)client.Execute(new RetrieveAllEntitiesRequest
         {
             EntityFilters = EntityFilters.Entity,
             RetrieveAsIfPublished = true
         });
 
-        var tables = resp.EntityMetadata
+        var matches = resp.EntityMetadata
             .Where(e => string.IsNullOrWhiteSpace(filter)
                 || (e.LogicalName?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false)
                 || (LabelOf(e.DisplayName)?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false))
             .OrderBy(e => e.LogicalName)
+            .ToList();
+        var tables = matches
+            .Take(maxRows)
             .Select(e => new
             {
                 logicalName = e.LogicalName,
                 displayName = LabelOf(e.DisplayName),
-                schemaName = e.SchemaName,
-                isCustom = e.IsCustomEntity == true,
-                primaryIdAttribute = e.PrimaryIdAttribute,
-                primaryNameAttribute = e.PrimaryNameAttribute
+                isCustom = e.IsCustomEntity == true
             })
             .ToList();
 
-        return Json(new { count = tables.Count, tables });
+        return Json(new { count = tables.Count, moreRecords = matches.Count > tables.Count, total = matches.Count, tables });
     }
 
     [McpServerTool(Name = "d365_get_table", ReadOnly = true), Description("Get one Dataverse table with its columns. Pass the table logical name, e.g. 'account'.")]
@@ -80,19 +81,19 @@ public static class MetadataTools
             primaryNameAttribute = e.PrimaryNameAttribute,
             columnCount = columns.Count,
             columns
-        }, skipNulls: true);
+        });
     }
 
     [McpServerTool(Name = "d365_get_column", ReadOnly = true), Description("Get full detail for one column: type, required level, security and audit flags, calculated/rollup/formula source, size limits, lookup targets, and every option value with its labels in all provisioned languages (works for global and local choices, statuscode and statecode). Use it to check a column exists or to decode an option value. Includes unpublished changes. Returns {exists:false} when the column is not on the table.")]
     public static string GetColumn(
         [Description("Table logical name, e.g. 'account'.")] string table,
-        [Description("Column logical name, e.g. 'statuscode' or 'md_status'.")] string column)
+        [Description("Column logical name, e.g. 'statuscode' or 'md_status'.")] string column,
+        [Description("Optional environment name (see d365_list_environments) to read from instead of the session's active one, e.g. to compare a column across environments. Does not switch the session.")] string? environment = null)
     {
-        var client = DataverseConnection.Current;
+        var (_, client) = DataverseConnection.Resolve(environment);
         var name = column.Trim().ToLowerInvariant();
-        if (!DataTools.GetAttributes(client, table).TryGetValue(name, out var a)
-            // Column may have been created after the table's metadata was cached.
-            && !DataTools.GetAttributes(client, table, refresh: true).TryGetValue(name, out a))
+        // Always re-read: the write-path cache would hide columns or options changed since it was filled.
+        if (!DataTools.GetAttributes(client, table, refresh: true).TryGetValue(name, out var a))
         {
             return Json(new { exists = false, table, column = name });
         }
@@ -198,10 +199,10 @@ public static class MetadataTools
         [Description("Optional description for the column.")] string? description = null,
         [Description("For String columns only: maximum length. Default 100.")] int maxLength = 100,
         [Description("Whether the column is required. Default false.")] bool required = false,
-        [Description("Optional unmanaged solution unique name to add this column to. Omit to leave it only in the Default solution.")] string? solution = null)
+        [Description("Optional unmanaged solution unique name to add this column to. Omit to leave it only in the Default solution, unless the server requires a solution.")] string? solution = null)
     {
-        var client = DataverseConnection.Current;
-        WriteGuard.Ensure(client, "d365_create_column");
+        WriteGuard.EnsureSchemaStandards(schemaName, solution);
+        var client = WriteGuard.Ensure("d365_create_column");
         AttributeMetadata attr = columnType.Trim().ToLowerInvariant() switch
         {
             "string" => new StringAttributeMetadata { MaxLength = maxLength, FormatName = StringFormatName.Text },
@@ -246,11 +247,4 @@ public static class MetadataTools
     private static string? LabelOf(Label? label) => label?.UserLocalizedLabel?.Label;
 
     private static Label Lbl(string text) => new(text, 1033);
-
-    private static string Json(object value, bool skipNulls = false) =>
-        JsonSerializer.Serialize(value, new JsonSerializerOptions
-        {
-            WriteIndented = true,
-            DefaultIgnoreCondition = skipNulls ? JsonIgnoreCondition.WhenWritingNull : JsonIgnoreCondition.Never
-        });
 }

@@ -109,19 +109,71 @@ internal static class WriteGuard
     /// <summary>Whether mutating tools may run against environment <paramref name="env"/> at <paramref name="host"/>.</summary>
     public static bool WritesAllowed(string env, string? host) => BlockReason(env, host) is null;
 
-    /// <summary>Throws if the given mutating tool must not run against the active environment.</summary>
-    public static void Ensure(ServiceClient client, string tool)
+    /// <summary>
+    /// Throws if the given mutating tool must not run against the active environment; otherwise
+    /// returns that environment's client. The environment is read once, so the check and the
+    /// write always target the same org even if the session switches mid-call.
+    /// </summary>
+    public static ServiceClient Ensure(string tool)
     {
         if (!GuardedTools.Contains(tool))
         {
             throw new InvalidOperationException($"Internal error: '{tool}' calls WriteGuard.Ensure but is missing from WriteGuard.GuardedTools.");
         }
         var env = DataverseConnection.Active;
-        var host = client.ConnectedOrgUriActual?.Host ?? HostOf(DataverseConnection.Environments[env]);
-        var reason = BlockReason(env, host);
+        var configuredHost = HostOf(DataverseConnection.Environments[env]);
+        // Check before connecting so a blocked environment never prompts a sign-in. Skipped when the URL is
+        // unknown up front (DATAVERSE_CONNECTION_STRING): an empty host would read as production.
+        if (!string.IsNullOrWhiteSpace(configuredHost) && BlockReason(env, configuredHost) is { } early)
+        {
+            throw new InvalidOperationException($"'{tool}' is blocked: {early}");
+        }
+        var client = DataverseConnection.For(env);
+        // Re-check the host the client actually reached (redirects, discovery, connection string).
+        var reason = BlockReason(env, client.ConnectedOrgUriActual?.Host ?? configuredHost);
         if (reason is not null)
         {
             throw new InvalidOperationException($"'{tool}' is blocked: {reason}");
+        }
+        return client;
+    }
+
+    /// <summary>
+    /// Publisher prefix new schema names must start with (DATAVERSE_REQUIRED_PREFIX, "md" or "md_"),
+    /// normalized to end in '_'; null when unset (any prefix).
+    /// </summary>
+    public static string? RequiredPrefix
+    {
+        get
+        {
+            var value = Environment.GetEnvironmentVariable("DATAVERSE_REQUIRED_PREFIX")?.Trim().TrimEnd('_');
+            return string.IsNullOrEmpty(value) ? null : $"{value}_";
+        }
+    }
+
+    /// <summary>Whether schema changes must name an unmanaged solution (DATAVERSE_REQUIRE_SOLUTION).</summary>
+    public static bool SolutionRequired => Truthy("DATAVERSE_REQUIRE_SOLUTION");
+
+    /// <summary>
+    /// Throws when a schema change breaks the configured standards. Call before <see cref="Ensure"/>, so it fails
+    /// without a sign-in. Pass a null <paramref name="newName"/> when changing an existing component.
+    /// </summary>
+    public static void EnsureSchemaStandards(string? newName, string? solution)
+    {
+        var prefix = RequiredPrefix;
+        if (newName is not null && prefix is not null
+            && !newName.Trim().StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException(
+                $"'{newName}' must start with the publisher prefix '{prefix}' (DATAVERSE_REQUIRED_PREFIX).");
+        }
+        // Naming the Default solution is the same as naming none.
+        if (SolutionRequired
+            && (string.IsNullOrWhiteSpace(solution) || solution.Trim().Equals("Default", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new ArgumentException(
+                "Pass 'solution' with the unique name of an unmanaged solution other than Default (DATAVERSE_REQUIRE_SOLUTION). " +
+                "See d365_list_solutions with unmanagedOnly=true.");
         }
     }
 

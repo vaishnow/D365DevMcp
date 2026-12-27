@@ -1,18 +1,18 @@
 using System.ComponentModel;
-using System.Text.Json;
 using System.Xml.Linq;
 using Microsoft.Xrm.Sdk;
 using Microsoft.Xrm.Sdk.Messages;
 using Microsoft.Xrm.Sdk.Metadata;
 using Microsoft.Xrm.Sdk.Query;
 using ModelContextProtocol.Server;
+using static D365DevMcp.ToolJson;
 
 namespace D365DevMcp.Tools;
 
 [McpServerToolType]
 public static class PluginTools
 {
-    [McpServerTool(Name = "d365_plugin_trace_logs", ReadOnly = true), Description("Read recent plug-in / custom workflow activity trace logs (plugintracelog) to debug 'what happened on save'. Returns the org trace setting (Off/Exception/All), a summary grouped by plug-in type + message + table, and the logs grouped per correlation id (one save/operation chain) ordered by depth. Dataverse keeps trace logs about 24 hours, and they can contain record data. messageblock (the plug-in's own trace text) is only visible to System Administrators.")]
+    [McpServerTool(Name = "d365_plugin_trace_logs", ReadOnly = true), Description("Read recent plug-in / custom workflow activity trace logs (plugintracelog) to debug 'what happened on save'. Returns the org trace setting (Off/Exception/All), a summary grouped by plug-in type + message + table, and the logs grouped per correlation id (one save/operation chain) ordered by depth. Dataverse keeps trace logs about 24 hours, and they can contain record data. messageblock (the plug-in's own trace text) is only visible to System Administrators. Async failures that wrote no trace are in d365_system_jobs.")]
     public static string PluginTraceLogs(
         [Description("Optional substring of the plug-in type name, e.g. 'Leasing.Offer'.")] string? typeNameContains = null,
         [Description("Optional table logical name the operation ran on, e.g. 'md_offer'.")] string? entity = null,
@@ -21,9 +21,10 @@ public static class PluginTools
         [Description("Only logs that recorded an exception. Default true.")] bool errorsOnly = true,
         [Description("Optional correlation id to fetch one operation chain.")] string? correlationId = null,
         [Description("Maximum logs to return (1-100). Default 20.")] int top = 20,
-        [Description("Characters kept per exception (head) and per message block (tail). Default 2000.")] int maxChars = 2000)
+        [Description("Characters kept per exception (head) and per message block (tail). Default 2000.")] int maxChars = 2000,
+        [Description("Optional environment name (see d365_list_environments) to read from instead of the session's active one. Does not switch the session.")] string? environment = null)
     {
-        var client = DataverseConnection.Current;
+        var (_, client) = DataverseConnection.Resolve(environment);
         sinceMinutes = Math.Clamp(sinceMinutes, 1, 1440);
         top = Math.Clamp(top, 1, 100);
         maxChars = Math.Clamp(maxChars, 200, 10000);
@@ -63,6 +64,7 @@ public static class PluginTools
         var logs = client.RetrieveMultiple(new FetchExpression(fetch.ToString(SaveOptions.DisableFormatting))).Entities;
 
         var traceSetting = TraceSetting(client);
+        // No messageblock on any row: the plug-ins traced nothing, or the caller is not a System Administrator.
         var messageBlockHidden = logs.Count > 0 && logs.All(l => !l.Contains("messageblock"));
         string? hint = null;
         if (logs.Count == 0)
@@ -85,7 +87,7 @@ public static class PluginTools
                 message = g.Key.msg,
                 entity = g.Key.table,
                 count = g.Count(),
-                firstExceptionLine = FirstLine(Str(g.First(), "exceptiondetails"))
+                firstExceptionLine = g.Select(l => FirstLine(Str(l, "exceptiondetails"))).FirstOrDefault(line => line is not null)
             })
             .OrderByDescending(s => s.count)
             .ToList();
@@ -117,19 +119,23 @@ public static class PluginTools
             })
             .ToList();
 
-        return Json(new { traceSetting, since, count = logs.Count, messageBlockHidden, hint, summary, chains });
+        var messageBlockNote = messageBlockHidden
+            ? "No trace text on any log: the plug-ins traced nothing, or messageblock is not visible to non-admins."
+            : null;
+        return Json(new { traceSetting, since, count = logs.Count, messageBlockHidden, messageBlockNote, hint, summary, chains });
     }
 
-    [McpServerTool(Name = "d365_list_plugin_steps", ReadOnly = true), Description("List registered plug-in / webhook steps (sdkmessageprocessingstep) with their message, table, stage, mode, rank, filtering attributes, plug-in type and images, sorted in execution order. Answers 'why did (or didn't) my logic fire'. stepId matches pluginstepid in d365_plugin_trace_logs. Does not cover Power Automate flows or classic workflows. Never returns step configuration.")]
+    [McpServerTool(Name = "d365_list_plugin_steps", ReadOnly = true), Description("List registered plug-in / webhook steps (sdkmessageprocessingstep) with their message, table, stage, mode, rank, filtering attributes, plug-in type and images, sorted in execution order, plus the plug-in assembly version and when each step was last modified. Answers 'why did (or didn't) my logic fire' and, with environment, 'is my latest DLL in stg'. stepId matches pluginstepid in d365_plugin_trace_logs. Does not cover Power Automate flows or classic workflows. Never returns step configuration.")]
     public static string ListPluginSteps(
         [Description("Optional table logical name, e.g. 'md_offer'.")] string? table = null,
         [Description("Optional message name, e.g. 'Create', 'Update', 'Delete'.")] string? message = null,
         [Description("Optional substring of the plug-in type name, e.g. 'Leasing'.")] string? typeNameContains = null,
         [Description("Include disabled steps. Default false.")] bool includeDisabled = false,
         [Description("Include Microsoft/system steps (internal stages, Microsoft.* assemblies). Default false.")] bool includeSystem = false,
-        [Description("Maximum steps to return (1-1000). Default 200.")] int maxRows = 200)
+        [Description("Maximum steps to return (1-1000). Default 200.")] int maxRows = 200,
+        [Description("Optional environment name (see d365_list_environments) to read from instead of the session's active one. Does not switch the session.")] string? environment = null)
     {
-        var client = DataverseConnection.Current;
+        var (_, client) = DataverseConnection.Resolve(environment);
         maxRows = Math.Clamp(maxRows, 1, 1000);
         var filter = new XElement("filter");
         if (!includeDisabled)
@@ -144,7 +150,9 @@ public static class PluginTools
                 new XElement("value", 10), new XElement("value", 20), new XElement("value", 40)));
             filter.Add(new XElement("filter", new XAttribute("type", "or"),
                 Condition("assemblyname", "null", entityName: "t"),
-                Condition("assemblyname", "not-like", "Microsoft.%", entityName: "t")));
+                new XElement("filter",
+                    Condition("assemblyname", "not-like", "Microsoft.%", entityName: "t"),
+                    Condition("typename", "not-like", "Microsoft.%", entityName: "t"))));
         }
         if (!string.IsNullOrWhiteSpace(message))
         {
@@ -152,13 +160,16 @@ public static class PluginTools
         }
         if (!string.IsNullOrWhiteSpace(table))
         {
-            // FetchXML filters this column by object type code, not logical name.
-            var entityMetadata = ((RetrieveEntityResponse)client.Execute(new RetrieveEntityRequest
+            var tableFilter = new XElement("filter", new XAttribute("type", "or"),
+                Condition("primaryobjecttypecode", "eq", ObjectTypeCode(client, table), entityName: "f"));
+            if (!string.IsNullOrWhiteSpace(message))
             {
-                LogicalName = table,
-                EntityFilters = EntityFilters.Entity
-            })).EntityMetadata;
-            filter.Add(Condition("primaryobjecttypecode", "eq", entityMetadata.ObjectTypeCode?.ToString(), entityName: "f"));
+                // A step registered for every table (no filter, or type 'none') fires on this table too. Only with a
+                // message: without one these are mostly global custom messages and would bury the table's own steps.
+                tableFilter.Add(Condition("primaryobjecttypecode", "null", entityName: "f"));
+                tableFilter.Add(Condition("primaryobjecttypecode", "eq", "0", entityName: "f"));
+            }
+            filter.Add(tableFilter);
         }
         if (!string.IsNullOrWhiteSpace(typeNameContains))
         {
@@ -168,11 +179,11 @@ public static class PluginTools
         var fetch = new XElement("fetch", new XAttribute("count", maxRows),
             new XElement("entity", new XAttribute("name", "sdkmessageprocessingstep"),
                 Attributes("sdkmessageprocessingstepid", "name", "stage", "mode", "rank", "filteringattributes",
-                    "statecode", "supporteddeployment", "asyncautodelete", "impersonatinguserid"),
+                    "statecode", "supporteddeployment", "asyncautodelete", "impersonatinguserid", "modifiedon"),
                 Link("sdkmessage", "sdkmessageid", "sdkmessageid", "m", outer: false, "name"),
                 // Outer joins: steps without a filter (all tables) and webhook/service bus steps must survive.
                 Link("sdkmessagefilter", "sdkmessagefilterid", "sdkmessagefilterid", "f", outer: true, "primaryobjecttypecode"),
-                Link("plugintype", "plugintypeid", "eventhandler", "t", outer: true, "typename", "assemblyname"),
+                Link("plugintype", "plugintypeid", "eventhandler", "t", outer: true, "typename", "assemblyname", "version"),
                 filter));
         var result = client.RetrieveMultiple(new FetchExpression(fetch.ToString(SaveOptions.DisableFormatting)));
         var steps = result.Entities;
@@ -221,6 +232,8 @@ public static class PluginTools
                     rank = s.GetAttributeValue<int?>("rank"),
                     typeName = Str(s, "t.typename"),
                     assembly = Str(s, "t.assemblyname"),
+                    version = Str(s, "t.version"),
+                    modifiedOn = s.GetAttributeValue<DateTime?>("modifiedon"),
                     filteringAttributes = string.IsNullOrWhiteSpace(filtering) ? "all" : filtering,
                     enabled = s.GetAttributeValue<OptionSetValue>("statecode")?.Value == 0,
                     deployment = Fmt(s, "supporteddeployment"),
@@ -234,12 +247,95 @@ public static class PluginTools
             .OrderBy(r => r.table).ThenBy(r => r.message).ThenBy(r => r.stageOrder).ThenBy(r => r.rank)
             .Select(r => new
             {
-                r.stepId, r.step, r.table, r.message, r.stage, r.mode, r.rank, r.typeName, r.assembly,
+                r.stepId, r.step, r.table, r.message, r.stage, r.mode, r.rank, r.typeName, r.assembly, r.version, r.modifiedOn,
                 r.filteringAttributes, r.enabled, r.deployment, r.runAs, r.warning, r.images
             })
             .ToList();
 
         return Json(new { count = rows.Count, moreRecords = result.MoreRecords, steps = rows });
+    }
+
+    [McpServerTool(Name = "d365_system_jobs", ReadOnly = true), Description("List failed (and optionally waiting/suspended) system jobs (asyncoperation): async plug-in steps, classic workflows and other background jobs. Recorded even when plug-in tracing is Off. Returns a summary grouped by job name and status, and each job with its error message, regarding record, stepId (matches d365_list_plugin_steps) and correlationId (matches d365_plugin_trace_logs).")]
+    public static string SystemJobs(
+        [Description("Optional substring of the job name, e.g. a plug-in type or workflow name.")] string? nameContains = null,
+        [Description("Optional table logical name of the regarding record, e.g. 'md_offer'.")] string? entity = null,
+        [Description("How far back to look, in minutes (1-10080). Default 1440 (24 hours).")] int sinceMinutes = 1440,
+        [Description("Also include jobs that are Waiting (suspended after an error or waiting to retry). Default true.")] bool includeWaiting = true,
+        [Description("Maximum jobs to return (1-100). Default 20.")] int top = 20,
+        [Description("Characters kept per error message. Default 1500.")] int maxChars = 1500,
+        [Description("Optional environment name (see d365_list_environments) to read from instead of the session's active one. Does not switch the session.")] string? environment = null)
+    {
+        var (_, client) = DataverseConnection.Resolve(environment);
+        sinceMinutes = Math.Clamp(sinceMinutes, 1, 10080);
+        top = Math.Clamp(top, 1, 100);
+        maxChars = Math.Clamp(maxChars, 200, 10000);
+        var since = DateTime.UtcNow.AddMinutes(-sinceMinutes);
+
+        // statuscode 31 = Failed, 10 = Waiting (statecode Suspended).
+        var status = new XElement("condition", new XAttribute("attribute", "statuscode"), new XAttribute("operator", "in"),
+            new XElement("value", 31));
+        if (includeWaiting)
+        {
+            status.Add(new XElement("value", 10));
+        }
+        var filter = new XElement("filter", Condition("createdon", "ge", since.ToString("o")), status);
+        if (!string.IsNullOrWhiteSpace(nameContains))
+        {
+            filter.Add(Condition("name", "like", $"%{nameContains}%"));
+        }
+        if (!string.IsNullOrWhiteSpace(entity))
+        {
+            filter.Add(Condition("regardingobjecttypecode", "eq", ObjectTypeCode(client, entity)));
+        }
+
+        var fetch = new XElement("fetch", new XAttribute("top", top),
+            new XElement("entity", new XAttribute("name", "asyncoperation"),
+                Attributes("name", "operationtype", "statuscode", "message", "friendlymessage", "errorcode",
+                    "regardingobjectid", "owningextensionid", "correlationid", "createdon", "startedon", "completedon"),
+                filter,
+                new XElement("order", new XAttribute("attribute", "createdon"), new XAttribute("descending", "true"))));
+        var jobs = client.RetrieveMultiple(new FetchExpression(fetch.ToString(SaveOptions.DisableFormatting))).Entities;
+
+        (string? error, string? trace) Split(Entity job) => SplitJobMessage(Str(job, "message") ?? Str(job, "friendlymessage"));
+
+        var summary = jobs
+            .GroupBy(j => (name: Str(j, "name"), status: Fmt(j, "statuscode")))
+            .Select(g => new
+            {
+                name = g.Key.name,
+                status = g.Key.status,
+                count = g.Count(),
+                firstErrorLine = g.Select(j => FirstLine(Split(j).error)).FirstOrDefault(line => line is not null)
+            })
+            .OrderByDescending(x => x.count)
+            .ToList();
+
+        var rows = jobs.Select(j =>
+        {
+            var regarding = j.GetAttributeValue<EntityReference>("regardingobjectid");
+            var (error, trace) = Split(j);
+            return new
+            {
+                jobId = j.Id,
+                name = Str(j, "name"),
+                status = Fmt(j, "statuscode"),
+                operation = Fmt(j, "operationtype"),
+                errorCode = j.GetAttributeValue<int?>("errorcode"),
+                error = Head(error, maxChars),
+                trace = Tail(trace, maxChars),
+                regarding = regarding is null ? null : new { logicalName = regarding.LogicalName, id = regarding.Id, name = regarding.Name },
+                stepId = j.GetAttributeValue<EntityReference>("owningextensionid")?.Id,
+                correlationId = j.GetAttributeValue<Guid?>("correlationid"),
+                createdOn = j.GetAttributeValue<DateTime?>("createdon"),
+                startedOn = j.GetAttributeValue<DateTime?>("startedon"),
+                completedOn = j.GetAttributeValue<DateTime?>("completedon")
+            };
+        }).ToList();
+
+        var hint = jobs.Count == 0
+            ? $"No failed{(includeWaiting ? " or waiting" : "")} system jobs in the last {sinceMinutes} minutes for this filter. Users without organization-wide read on System Jobs see only jobs they own."
+            : null;
+        return Json(new { since, count = rows.Count, hint, summary, jobs = rows });
     }
 
     // Value of the organization's plugintracelogsetting (Off / Exception / All), or "unknown" if unreadable.
@@ -261,6 +357,40 @@ public static class PluginTools
             return "unknown"; // Low-privilege users may not read the organization row.
         }
     }
+
+    /// <summary>
+    /// Async plug-in failures read "Plugin Trace: [assembly] [step] traced lines... Error Message: error".
+    /// Returns the error first, and the traced lines only when the plug-in wrote any.
+    /// </summary>
+    internal static (string? error, string? trace) SplitJobMessage(string? text)
+    {
+        var at = text?.IndexOf("Error Message:", StringComparison.Ordinal) ?? -1;
+        if (text is null || at < 0)
+        {
+            return (text, null);
+        }
+        var lines = text[..at].Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToList();
+        if (lines.FirstOrDefault() == "Plugin Trace:")
+        {
+            lines.RemoveAt(0);
+            // Only the platform's two bracketed header lines ([assembly: type], [stepId: step]); a plug-in's own
+            // "[INFO] ..." or timestamped lines are kept.
+            for (var i = 0; i < 2 && lines.Count > 0 && lines[0].StartsWith('['); i++)
+            {
+                lines.RemoveAt(0);
+            }
+        }
+        var traced = string.Join('\n', lines);
+        return (text[(at + "Error Message:".Length)..].Trim(), traced.Length > 0 ? traced : null);
+    }
+
+    // EntityName columns (primaryobjecttypecode, regardingobjecttypecode) are filtered by object type code, not logical name.
+    private static string? ObjectTypeCode(Microsoft.PowerPlatform.Dataverse.Client.ServiceClient client, string table) =>
+        ((RetrieveEntityResponse)client.Execute(new RetrieveEntityRequest
+        {
+            LogicalName = table,
+            EntityFilters = EntityFilters.Entity
+        })).EntityMetadata.ObjectTypeCode?.ToString();
 
     private static XElement Condition(string attribute, string op, string? value = null, string? entityName = null)
     {
@@ -308,7 +438,4 @@ public static class PluginTools
 
     private static string? Tail(string? text, int max) =>
         text is null || text.Length <= max ? text : "(truncated)... " + text[^max..];
-
-    private static string Json(object value) =>
-        JsonSerializer.Serialize(value, new JsonSerializerOptions { WriteIndented = true });
 }

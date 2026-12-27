@@ -1,11 +1,11 @@
 using System.ComponentModel;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Crm.Sdk.Messages;
 using Microsoft.Xrm.Sdk;
 using Microsoft.Xrm.Sdk.Query;
 using ModelContextProtocol.Server;
 using D365DevMcp;
+using static D365DevMcp.ToolJson;
 
 namespace D365DevMcp.Tools;
 
@@ -57,15 +57,7 @@ public static class SolutionTools
                 "fileName must be a bare file name without directory parts, e.g. 'MySolution.zip'.");
         }
 
-        var exportDir = Environment.GetEnvironmentVariable("DATAVERSE_EXPORT_DIR");
-        if (string.IsNullOrWhiteSpace(exportDir))
-        {
-            exportDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "d365-developers-mcp",
-                "exports");
-        }
-        Directory.CreateDirectory(exportDir);
+        var exportDir = ExportDir();
 
         var resp = (ExportSolutionResponse)client.Execute(new ExportSolutionRequest
         {
@@ -78,12 +70,26 @@ public static class SolutionTools
         return Json(new { exported = true, uniqueName, managed, path, bytes = resp.ExportSolutionFile.Length });
     }
 
+    /// <summary>DATAVERSE_EXPORT_DIR, or %LOCALAPPDATA%\d365-developers-mcp\exports; created if missing.</summary>
+    internal static string ExportDir()
+    {
+        var exportDir = Environment.GetEnvironmentVariable("DATAVERSE_EXPORT_DIR");
+        if (string.IsNullOrWhiteSpace(exportDir))
+        {
+            exportDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "d365-developers-mcp",
+                "exports");
+        }
+        Directory.CreateDirectory(exportDir);
+        return exportDir;
+    }
+
     [McpServerTool(Name = "d365_publish", Destructive = false, Idempotent = true), Description("Publish specific tables (entities) by logical name. Preferred way to publish after metadata changes (e.g. d365_create_column) — publishes only what changed. Pass one or more comma-separated table logical names.")]
     public static string Publish(
         [Description("Comma-separated table logical names to publish, e.g. 'account,contact'.")] string tables)
     {
-        var client = DataverseConnection.Current;
-        WriteGuard.Ensure(client, "d365_publish");
+        var client = WriteGuard.Ensure("d365_publish");
         var names = tables.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (names.Length == 0)
         {
@@ -111,12 +117,8 @@ public static class SolutionTools
     [McpServerTool(Name = "d365_publish_all", Destructive = false, Idempotent = true), Description("Publish ALL customizations in the environment. Heavier fallback — prefer d365_publish to publish only the tables you changed.")]
     public static string PublishAll()
     {
-        var client = DataverseConnection.Current;
-        WriteGuard.Ensure(client, "d365_publish_all");
+        var client = WriteGuard.Ensure("d365_publish_all");
         client.Execute(new PublishAllXmlRequest());
         return Json(new { published = true });
     }
-
-    private static string Json(object value) =>
-        JsonSerializer.Serialize(value, new JsonSerializerOptions { WriteIndented = true });
 }

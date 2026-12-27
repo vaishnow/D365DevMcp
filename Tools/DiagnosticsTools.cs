@@ -1,9 +1,9 @@
 using System.ComponentModel;
-using System.Text.Json;
 using Microsoft.Crm.Sdk.Messages;
 using Microsoft.Xrm.Sdk.Query;
 using ModelContextProtocol.Server;
 using D365DevMcp;
+using static D365DevMcp.ToolJson;
 
 namespace D365DevMcp.Tools;
 
@@ -38,7 +38,12 @@ public static class DiagnosticsTools
                 id = who.UserId,
                 fullName,
                 loginName,
-                businessUnitId = who.BusinessUnitId
+                businessUnitId = who.BusinessUnitId,
+                // Interactive OAuth only: differing values mean the token cache misses and every start prompts.
+                oauthUser = string.IsNullOrWhiteSpace(client.OAuthUserId) ? null : client.OAuthUserId,
+                configuredUsername = DataverseConnection.IsInteractiveOAuth
+                    ? Environment.GetEnvironmentVariable("DATAVERSE_USERNAME")
+                    : null
             },
             environment = new
             {
@@ -55,7 +60,9 @@ public static class DiagnosticsTools
                 isProduction = WriteGuard.IsProduction(host),
                 heuristicEnabled = WriteGuard.HeuristicEnabled,
                 prodWritesAllowed = WriteGuard.ProdWritesAllowed,
-                writesAllowed = WriteGuard.WritesAllowed(env, host)
+                writesAllowed = WriteGuard.WritesAllowed(env, host),
+                requiredPrefix = WriteGuard.RequiredPrefix,
+                solutionRequired = WriteGuard.SolutionRequired
             }
         });
     }
@@ -83,7 +90,4 @@ public static class DiagnosticsTools
             url = client.ConnectedOrgUriActual?.GetLeftPart(UriPartial.Authority)
         });
     }
-
-    private static string Json(object value) =>
-        JsonSerializer.Serialize(value, new JsonSerializerOptions { WriteIndented = true });
 }

@@ -1,10 +1,10 @@
 using System.ComponentModel;
 using System.IO.Compression;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Microsoft.Crm.Sdk.Messages;
 using ModelContextProtocol.Server;
+using static D365DevMcp.ToolJson;
 
 namespace D365DevMcp.Tools;
 
@@ -12,7 +12,7 @@ namespace D365DevMcp.Tools;
 public static class RibbonTools
 {
     [McpServerTool(Name = "d365_retrieve_full_ribbon", Destructive = false, Idempotent = true), Description(
-        "Retrieve the COMPLETE merged ribbon (all out-of-box + custom command, enable, and display definitions, plus button/group layout) for an entity and/or the application ribbon, and write it to disk as pretty-printed XML under ./instance/. Unlike a solution's RibbonDiffXml, this includes base/system commands. Note: modern Power Fx command-bar commands are NOT included (they live in Dataverse appaction records).")]
+        "Retrieve the COMPLETE merged ribbon (all out-of-box + custom command, enable, and display definitions, plus button/group layout) for an entity and/or the application ribbon, and write it to disk as pretty-printed XML under the export directory (DATAVERSE_EXPORT_DIR, default %LOCALAPPDATA%\\d365-developers-mcp\\exports) in ribbon\\<entity> or ribbon\\application. Returns full file paths. Unlike a solution's RibbonDiffXml, this includes base/system commands. Note: modern Power Fx command-bar commands are NOT included (they live in Dataverse appaction records).")]
     public static string RetrieveFullRibbon(
         [Description("Table logical name, e.g. 'account'. Required when scope is 'entity' or 'both'.")] string? entityName = null,
         [Description("Which ribbon to retrieve: 'entity', 'application', or 'both'. Default 'entity'.")] string scope = "entity",
@@ -61,11 +61,13 @@ public static class RibbonTools
 
         foreach (var ribbon in pending)
         {
-            var dirRel = ribbon.Type == "entity" ? $"./instance/{ribbon.Entity}" : "./instance/application";
-            var dirOs = ribbon.Type == "entity"
-                ? Path.Combine("instance", ribbon.Entity!)
-                : Path.Combine("instance", "application");
+            var dirOs = Path.Combine(SolutionTools.ExportDir(), "ribbon", ribbon.Type == "entity" ? ribbon.Entity! : "application");
             Directory.CreateDirectory(dirOs);
+            // A previous run may have written more parts; stale ribbon_N.xml files would mislead.
+            foreach (var stale in Directory.GetFiles(dirOs, "ribbon*.xml"))
+            {
+                File.Delete(stale);
+            }
 
             // Entity ribbon with a single part is written as ribbon.xml; otherwise indexed.
             var single = ribbon.Type == "entity" && ribbon.Parts.Count == 1;
@@ -79,7 +81,7 @@ public static class RibbonTools
                 File.WriteAllText(fileOs, ribbon.Parts[i].ToString());
 
                 totalBytes += new FileInfo(fileOs).Length;
-                firstPath ??= $"{dirRel}/{fileName}";
+                firstPath ??= Path.GetFullPath(fileOs);
                 counts.Add(ribbon.Parts[i]);
             }
 
@@ -180,7 +182,4 @@ public static class RibbonTools
             }
         }
     }
-
-    private static string Json(object value) =>
-        JsonSerializer.Serialize(value, new JsonSerializerOptions { WriteIndented = true });
 }

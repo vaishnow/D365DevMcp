@@ -27,7 +27,9 @@ DATAVERSE_CONNECTION_STRING=AuthType=ClientSecret;Url=https://YOURORG.crm.dynami
 | `Certificate` | `DATAVERSE_URL`, `DATAVERSE_CLIENT_ID`, `DATAVERSE_CERT_THUMBPRINT` |
 | `OAuth` (interactive) | `DATAVERSE_URL`, `DATAVERSE_USERNAME` |
 
-**Multiple environments:** instead of `DATAVERSE_URL`, set `DATAVERSE_ENVIRONMENTS=dev=https://dev.crm.dynamics.com;qa=https://qa.crm.dynamics.com`. The first entry is the default; `d365_use_environment` switches. Each MCP client session runs its own server process, so the choice is per session. Auth and write-safety variables apply to every environment, and one interactive sign-in (token cache) covers all environments in the tenant. `DATAVERSE_CONNECTION_STRING` stays single-environment.
+**Multiple environments:** instead of `DATAVERSE_URL`, set `DATAVERSE_ENVIRONMENTS=dev=https://dev.crm.dynamics.com;qa=https://qa.crm.dynamics.com`. The first entry is the default; `d365_use_environment` switches. Each MCP client session runs its own server process, so the choice is per session. Auth and write-safety variables apply to every environment, and one interactive sign-in (token cache) covers all environments in the tenant. The trace, step, system-job, column and FetchXML tools also take an optional `environment` argument to read another environment without switching the session. `DATAVERSE_CONNECTION_STRING` stays single-environment (setting it together with `DATAVERSE_ENVIRONMENTS` fails at startup).
+
+**Interactive OAuth:** the token cache is looked up by `DATAVERSE_USERNAME`, so pick that account in the browser. Signing in as another account makes every new session prompt again; the server logs a warning and `d365_whoami` shows `oauthUser` next to `configuredUsername`.
 
 ## Build and run
 
@@ -37,7 +39,7 @@ dotnet test Tests/D365DevMcp.Tests
 dotnet run
 ```
 
-The server communicates over stdio (JSON-RPC on stdout); all logs go to stderr.
+The server communicates over stdio (JSON-RPC on stdout); all logs go to stderr. On connect it sends MCP server instructions naming the configured environments, the default one and whether the session is read-only, so the client knows the scope without an extra call. Configuration errors (unknown name in `DATAVERSE_WRITE_ENVIRONMENTS`, connection string plus environments) stop the server at startup.
 
 ## Connect from an MCP client
 
@@ -71,14 +73,14 @@ For distribution, run `dotnet publish` and point `command` at the built executab
 | `d365_whoami` | Confirm signed-in user, environment, and write-guard status | — |
 | `d365_list_environments` | List configured environments and which is active for this session | - |
 | `d365_use_environment` | Switch this session to another configured environment | `name` |
-| `d365_list_tables` | List tables (entities) | `filter?` |
+| `d365_list_tables` | List tables (logical name, display name, custom flag), capped | `filter?`, `maxRows?` |
 | `d365_get_table` | Get one table with its columns (type, required level, lookup targets) | `logicalName` |
-| `d365_get_column` | Full detail for one column: flags, limits, formula, lookup targets, every option value with labels in all languages (local/global choices, statuscode/statecode); `{exists:false}` if missing | `table`, `column` |
+| `d365_get_column` | Full detail for one column: flags, limits, formula, lookup targets, every option value with labels in all languages (local/global choices, statuscode/statecode); `{exists:false}` if missing. Always reads fresh metadata | `table`, `column`, `environment?` |
 | `d365_create_column` | Add a column (String/Integer/Boolean/DateTime/Decimal/Money) | `tableLogicalName`, `schemaName`, `displayName`, `columnType`, `description?`, `maxLength?`, `required?`, `solution?` |
 | `d365_create_global_optionset` | Create a global choice with initial options | `name`, `displayName`, `options`, `description?`, `solution?` |
 | `d365_add_optionset_value` | Add one option to an existing global choice | `optionSetName`, `label`, `value?`, `description?`, `solution?` |
 | `d365_get_optionset` | Read a global choice and its options | `name` |
-| `d365_fetchxml` | Run a FetchXML query (paged) | `fetchXml`, `maxRows?`, `page?` |
+| `d365_fetchxml` | Run a FetchXML query (paged) | `fetchXml`, `maxRows?`, `page?`, `pagingCookie?`, `environment?` |
 | `d365_get_record` | Retrieve one record by id | `table`, `id`, `columns?` |
 | `d365_create_record` | Create a record from JSON values | `table`, `valuesJson` |
 | `d365_update_record` | Update a record by id | `table`, `id`, `valuesJson` |
@@ -87,11 +89,12 @@ For distribution, run `dotnet publish` and point `command` at the built executab
 | `d365_export_solution` | Export a solution .zip to the export dir | `uniqueName`, `fileName?`, `managed?` |
 | `d365_publish` | Publish specific tables (preferred) | `tables` |
 | `d365_publish_all` | Publish all customizations (fallback) | — |
-| `d365_retrieve_full_ribbon` | Write the full merged ribbon XML (entity/application) to disk | `entityName?`, `scope?`, `locationFilter?` |
-| `d365_plugin_trace_logs` | Recent plug-in trace logs: org trace setting, summary per plug-in/message/table, logs grouped per correlation id | `typeNameContains?`, `entity?`, `message?`, `sinceMinutes?`, `errorsOnly?`, `correlationId?`, `top?`, `maxChars?` |
-| `d365_list_plugin_steps` | Registered plug-in/webhook steps in execution order, with filtering attributes and images (`stepId` matches trace logs) | `table?`, `message?`, `typeNameContains?`, `includeDisabled?`, `includeSystem?`, `maxRows?` |
+| `d365_retrieve_full_ribbon` | Write the full merged ribbon XML (entity/application) to the export dir | `entityName?`, `scope?`, `locationFilter?` |
+| `d365_plugin_trace_logs` | Recent plug-in trace logs: org trace setting, summary per plug-in/message/table, logs grouped per correlation id | `typeNameContains?`, `entity?`, `message?`, `sinceMinutes?`, `errorsOnly?`, `correlationId?`, `top?`, `maxChars?`, `environment?` |
+| `d365_list_plugin_steps` | Registered plug-in/webhook steps in execution order, with filtering attributes, images, assembly version and last-modified date (`stepId` matches trace logs and system jobs) | `table?`, `message?`, `typeNameContains?`, `includeDisabled?`, `includeSystem?`, `maxRows?`, `environment?` |
+| `d365_system_jobs` | Failed (and waiting) system jobs: async plug-in steps, classic workflows; error message, regarding record, `stepId`, `correlationId`. Recorded even when tracing is Off | `nameContains?`, `entity?`, `sinceMinutes?`, `includeWaiting?`, `top?`, `maxChars?`, `environment?` |
 
-Notes: `d365_fetchxml` caps results at 50 rows unless the query sets its own `count`/`top`; pass `page` while `moreRecords` is true. `d365_export_solution` writes only inside `DATAVERSE_EXPORT_DIR` (default: `%LOCALAPPDATA%\d365-developers-mcp\exports`). Read results include a `label` next to the raw value for option sets, lookups, money, dates, and booleans (from Dataverse formatted values). `d365_retrieve_full_ribbon` writes pretty-printed ribbon XML under `./instance/<entity>/` or `./instance/application/` and returns only paths + summary counts.
+Notes: results are compact JSON with null fields omitted. `d365_fetchxml` caps results at 50 rows (`maxRows` up to 5000) unless the query sets its own `count`/`top`; while `moreRecords` is true, call again with `page + 1` and the returned `pagingCookie`. `d365_export_solution` writes only inside `DATAVERSE_EXPORT_DIR` (default: `%LOCALAPPDATA%\d365-developers-mcp\exports`). Read results include a `label` next to the raw value for option sets, lookups, money, dates, and booleans (from Dataverse formatted values). `d365_retrieve_full_ribbon` writes pretty-printed ribbon XML under `<export dir>\ribbon\<entity>\` or `<export dir>\ribbon\application\` (replacing the previous files) and returns only full paths + summary counts.
 
 ## Write safety
 
@@ -106,10 +109,12 @@ Order of checks: `DATAVERSE_READONLY` first; then, if set, `DATAVERSE_WRITE_ENVI
 | `DATAVERSE_PRODUCTION` | Forces the environment's production flag (`true`/`false`). When unset, production is inferred by the URL-host heuristic (if enabled). |
 | `DATAVERSE_PROD_HEURISTIC` | Toggles the URL-host heuristic. On by default; set falsy (`0`/`false`/`no`/`off`) to disable. When enabled, the first DNS label is split on `-` and any whole token `dev`/`test`/`uat`/`sandbox`/`sbox`/`qa`/`staging`/`stg`/`demo`/`trial`/`preview` marks it non-production (`dev-crm-contoso` is non-production; `devcontoso` is production). With it disabled and no explicit `DATAVERSE_PRODUCTION`, the environment is treated as production (fail safe). An unknown URL is always treated as production. |
 | `DATAVERSE_ALLOW_PROD_WRITES` | Truthy allows mutating tools to run against a production environment. Without it, writes to production are blocked. |
+| `DATAVERSE_REQUIRED_PREFIX` | Publisher prefix (e.g. `md`) that new columns and global choices must start with. Unset: any prefix. Adding a value to an existing choice is not checked. |
+| `DATAVERSE_REQUIRE_SOLUTION` | Truthy makes `solution` mandatory (and not `Default`) for `d365_create_column`, `d365_create_global_optionset` and `d365_add_optionset_value`. Unset: optional. |
 
 Tool errors reach the client as readable text: the active environment, the Dataverse message and error code, a hint for common codes (missing record/column, privileges, throttling) and the tail of any plug-in trace. No stack traces.
 
-Dataverse exposes no production/sandbox marker on the Organization service, so the type is inferred unless you set `DATAVERSE_PRODUCTION`. Pass `solution` to `d365_create_column` to also add the new column to a specific unmanaged solution; otherwise it lands only in the Default solution.
+Dataverse exposes no production/sandbox marker on the Organization service, so the type is inferred unless you set `DATAVERSE_PRODUCTION`. Pass `solution` to `d365_create_column` to also add the new column to a specific unmanaged solution; otherwise it lands only in the Default solution (set `DATAVERSE_REQUIRE_SOLUTION` to reject that).
 
 ## Limitations
 
@@ -117,4 +122,4 @@ Dataverse exposes no production/sandbox marker on the Organization service, so t
 - **Queries are FetchXML-based.** There is no OData query wrapper. FetchXML covers filters, joins, ordering, and aggregates.
 - **`d365_create_column` covers six column types.** Creating tables and relationships is not included yet.
 - **Global option sets: create, add option, and read are supported.** Renaming the choice and editing/removing/reordering options are not included yet. Local (column-level) choices can be read with `d365_get_column` but not changed.
-- **Plug-in steps:** `includeSystem=false` keeps registrable stages and non-`Microsoft.*` assemblies, so a few first-party steps with other assembly names can still appear. Flows and classic workflows are not listed.
+- **Plug-in steps:** `includeSystem=false` keeps registrable stages and drops `Microsoft.*` assemblies and type names, so a few first-party steps with other names can still appear. Steps registered for all tables are included only when `message` is given. Power Automate flow runs are not covered; failed classic workflows show up in `d365_system_jobs`.

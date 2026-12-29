@@ -111,9 +111,10 @@ public static class OptionSetTools
 
     [McpServerTool(Name = "d365_get_optionset", ReadOnly = true), Description("Read a global choice (option set) and its options by schema name, e.g. 'new_status'. Works for global choices only — not local (column-level) choices. Returns each option's value and label.")]
     public static string GetOptionSet(
-        [Description("Schema name of the global choice, e.g. 'new_status'.")] string name)
+        [Description("Schema name of the global choice, e.g. 'new_status'.")] string name,
+        [Description("Optional environment name (see d365_list_environments) to read from instead of the session's active one. Does not switch the session.")] string? environment = null)
     {
-        var client = DataverseConnection.Current;
+        var (_, client) = DataverseConnection.Resolve(environment);
         var (set, options) = ReadPicklist(client, name);
         return Json(new
         {

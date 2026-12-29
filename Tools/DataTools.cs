@@ -84,9 +84,10 @@ public static class DataTools
         [Description("Table logical name, e.g. 'account'.")] string table,
         [Description("Record GUID.")] string id,
         [Description("Comma-separated column logical names, e.g. 'name,telephone1'. Omit to return all columns (can be large).")] string? columns = null,
-        [Description("Return everything uncut: all labels, logicalName, long text, image bytes, complete activity parties. Default false.")] bool full = false)
+        [Description("Return everything uncut: all labels, logicalName, long text, image bytes, complete activity parties. Default false.")] bool full = false,
+        [Description("Optional environment name (see d365_list_environments) to read from instead of the session's active one. Does not switch the session.")] string? environment = null)
     {
-        var client = DataverseConnection.Current;
+        var (_, client) = DataverseConnection.Resolve(environment);
         var columnSet = string.IsNullOrWhiteSpace(columns)
             ? new ColumnSet(true)
             : new ColumnSet(columns.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));

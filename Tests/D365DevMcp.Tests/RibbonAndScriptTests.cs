@@ -197,4 +197,54 @@ public class WebResourceTextTests
         Assert.Equal((4, 6), (window.GetProperty("startLine").GetInt32(), window.GetProperty("endLine").GetInt32()));
         Assert.Throws<ArgumentException>(() => WebResourceTools.Window(Script, 7, 60));
     }
+
+    private static JsonElement Compare(string deployed, string local, int maxLines = 60) =>
+        JsonDocument.Parse(ToolJson.Json(WebResourceTools.Compare(deployed.Split('\n'), local.Split('\n'), maxLines))).RootElement;
+
+    [Theory]
+    [InlineData("a\nb", "a\nb\n\n", true)]
+    [InlineData("a\nb", "a\nb ", false)]
+    [InlineData("", "", true)]
+    public void Compare_ignores_only_blank_lines_at_the_end(string deployed, string local, bool equal) =>
+        Assert.Equal(equal, Compare(deployed, local).GetProperty("equal").GetBoolean());
+
+    [Theory]
+    [InlineData("a\nb\nc", "a\nX\nSECRET\nc", 2, "b", 2)]
+    [InlineData("a\nc", "a\nSECRET\nc", 2, "", 1)]
+    [InlineData("a\na\na", "a\na", 3, "a", 0)]
+    [InlineData("a", "", 1, "a", 0)]
+    public void Compare_shows_the_deployed_part_and_only_the_line_range_of_the_local_file(
+        string deployed, string local, int startLine, string deployedText, int localLines)
+    {
+        var result = Compare(deployed, local);
+        Assert.Equal((startLine, localLines),
+            (result.GetProperty("local").GetProperty("startLine").GetInt32(), result.GetProperty("local").GetProperty("lineCount").GetInt32()));
+        Assert.Equal(deployedText, result.GetProperty("deployed").GetProperty("text").GetString());
+        Assert.DoesNotContain("SECRET", result.GetRawText());
+    }
+
+    [Fact]
+    public void Compare_marks_cut_ranges_and_shows_the_difference_in_a_long_line()
+    {
+        Assert.True(Compare("a\nb\nc", "x\ny\nz", maxLines: 2).GetProperty("deployed").GetProperty("truncated").GetBoolean());
+        var same = new string('x', 5000);
+        Assert.Contains("OLD", Compare($"{same}OLD{same}", $"{same}NEW{same}").GetProperty("deployed").GetProperty("text").GetString());
+    }
+
+    [Theory]
+    [InlineData(@"scripts\common.js", "full local path")]
+    [InlineData(@"\\server\share\common.js", "full local path")]
+    [InlineData(@"/\server\share\common.js", "full local path")]
+    [InlineData(@"\\?\UNC\server\share\common.js", "full local path")]
+    [InlineData(@"\??\UNC\server\share\common.js", "full local path")]
+    [InlineData(@"C:\does-not-exist-7f3a\common.js", "does not exist")]
+    public void Compare_file_must_exist_on_a_local_drive(string path, string reason) =>
+        Assert.Contains(reason, Assert.Throws<ArgumentException>(() => WebResourceTools.CheckLocalFile(path)).Message);
+
+    [Fact]
+    public void Existing_local_file_is_accepted()
+    {
+        var path = typeof(WebResourceTextTests).Assembly.Location;
+        Assert.Equal(path, WebResourceTools.CheckLocalFile(path));
+    }
 }

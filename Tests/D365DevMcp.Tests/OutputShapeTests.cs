@@ -271,4 +271,39 @@ public class OutputShapeTests
         image.Attributes.Remove("attributes");
         Assert.Equal("PreImage a: all", PluginTools.ImageLine(image));
     }
+
+    [Theory]
+    [InlineData("statuscode", true)]
+    [InlineData("md_price, md_type", true)]
+    [InlineData(null, true)]
+    [InlineData("", true)]
+    [InlineData("md_type,md_unitid", true)] // the primary key is part of every update
+    [InlineData("md_priceperuom,xmd_price", false)]
+    public void Step_fires_on_the_exact_column_or_without_filter(string? filtering, bool fires) =>
+        Assert.Equal(fires, PluginTools.FiresOn(filtering, filtering == "statuscode" ? "statuscode" : "md_price", "md_unitid"));
+
+    [Theory]
+    [InlineData("2026-01-02T14:05Z", 14)]
+    [InlineData("2026-01-02 14:05", 14)]
+    [InlineData("2026-01-02T09:05-05:00", 14)]
+    public void Start_time_is_utc_unless_it_has_an_offset(string since, int hour)
+    {
+        var start = PluginTools.StartTime(since, 60);
+        Assert.Equal(new DateTime(2026, 1, 2, hour, 5, 0), start);
+        Assert.Equal(DateTimeKind.Utc, start.Kind);
+    }
+
+    [Theory]
+    [InlineData("05/06/2026")]
+    [InlineData("yesterday")]
+    [InlineData("2999-01-01")]
+    public void Unclear_or_future_start_time_is_rejected(string since) =>
+        Assert.Throws<ArgumentException>(() => PluginTools.StartTime(since, 60));
+
+    [Fact]
+    public void Start_time_defaults_to_minutes_ago()
+    {
+        var start = PluginTools.StartTime(" ", 60);
+        Assert.InRange(DateTime.UtcNow - start, TimeSpan.FromMinutes(60), TimeSpan.FromMinutes(61));
+    }
 }

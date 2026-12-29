@@ -14,9 +14,10 @@ public static class MetadataTools
     [McpServerTool(Name = "d365_list_tables", ReadOnly = true), Description("List Dataverse tables (entities), optionally filtered by a name substring. Returns logical name, display name and isCustom (only when true), sorted by logical name; use d365_get_table for one table's details.")]
     public static string ListTables(
         [Description("Optional case-insensitive substring matched against logical or display name. Omit to list all tables.")] string? filter = null,
-        [Description("Maximum tables to return (1-1000). Default 200.")] int maxRows = 200)
+        [Description("Maximum tables to return (1-1000). Default 200.")] int maxRows = 200,
+        [Description("Optional environment name (see d365_list_environments) to read from instead of the session's active one. Does not switch the session.")] string? environment = null)
     {
-        var client = DataverseConnection.Current;
+        var (_, client) = DataverseConnection.Resolve(environment);
         maxRows = Math.Clamp(maxRows, 1, 1000);
         var resp = (RetrieveAllEntitiesResponse)client.Execute(new RetrieveAllEntitiesRequest
         {
@@ -47,9 +48,10 @@ public static class MetadataTools
     public static string GetTable(
         [Description("Logical name of the table, e.g. 'account' or 'new_project'.")] string logicalName,
         [Description("Optional case-insensitive substring of the column's logical or display name.")] string? filter = null,
-        [Description("Return each column as an object with all flags, helper columns included. Default false.")] bool full = false)
+        [Description("Return each column as an object with all flags, helper columns included. Default false.")] bool full = false,
+        [Description("Optional environment name (see d365_list_environments) to read from instead of the session's active one. Does not switch the session.")] string? environment = null)
     {
-        var client = DataverseConnection.Current;
+        var (_, client) = DataverseConnection.Resolve(environment);
         var resp = (RetrieveEntityResponse)client.Execute(new RetrieveEntityRequest
         {
             LogicalName = logicalName,

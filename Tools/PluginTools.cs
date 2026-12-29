@@ -1,4 +1,6 @@
 using System.ComponentModel;
+using System.Globalization;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Microsoft.Xrm.Sdk;
 using Microsoft.Xrm.Sdk.Messages;
@@ -22,16 +24,15 @@ public static class PluginTools
         [Description("Optional correlation id to fetch one operation chain.")] string? correlationId = null,
         [Description("Maximum logs to return (1-100). Default 20.")] int top = 20,
         [Description("Characters kept per exception (head) and per message block (tail). Default 2000.")] int maxChars = 2000,
-        [Description("Optional environment name (see d365_list_environments) to read from instead of the session's active one. Does not switch the session.")] string? environment = null)
+        [Description("Optional environment name (see d365_list_environments) to read from instead of the session's active one. Does not switch the session.")] string? environment = null,
+        [Description("Optional exact start time instead of sinceMinutes: ISO 8601, UTC unless it has an offset, e.g. '2026-12-29T14:05Z' or '2026-12-29T09:05-05:00'. Results are the newest first, so raise top when starting far back.")] string? since = null)
     {
+        var start = StartTime(since, Math.Clamp(sinceMinutes, 1, 1440));
         var (_, client) = DataverseConnection.Resolve(environment);
-        sinceMinutes = Math.Clamp(sinceMinutes, 1, 1440);
         top = Math.Clamp(top, 1, 100);
         maxChars = Math.Clamp(maxChars, 200, 10000);
-        // FetchXML has no last-x-minutes operator; compute the cutoff here.
-        var since = DateTime.UtcNow.AddMinutes(-sinceMinutes);
 
-        var filter = new XElement("filter", Condition("createdon", "ge", since.ToString("o")));
+        var filter = new XElement("filter", Condition("createdon", "ge", start.ToString("o")));
         if (!string.IsNullOrWhiteSpace(typeNameContains))
         {
             filter.Add(Condition("typename", "like", $"%{typeNameContains}%"));
@@ -74,8 +75,8 @@ public static class PluginTools
                 "Off" => "Plug-in trace logging is Off for this environment, so nothing is recorded. An admin can enable it in System Settings > Customization.",
                 "Exception" when !errorsOnly => "Trace setting is 'Exception', so only failing executions are logged.",
                 _ => errorsOnly
-                    ? $"No exceptions in the last {sinceMinutes} minutes. Try errorsOnly=false or a larger sinceMinutes."
-                    : $"No trace logs in the last {sinceMinutes} minutes for this filter."
+                    ? $"No exceptions since {start:u}. Try errorsOnly=false or an earlier start."
+                    : $"No trace logs since {start:u} for this filter."
             };
         }
 
@@ -97,7 +98,7 @@ public static class PluginTools
         var messageBlockNote = messageBlockHidden
             ? "No trace text on any log: the plug-ins traced nothing, or messageblock is not visible to non-admins."
             : null;
-        return Json(new { traceSetting, since, count = logs.Count, messageBlockHidden, messageBlockNote, hint, summary, chains });
+        return Json(new { traceSetting, since = start, count = logs.Count, messageBlockHidden, messageBlockNote, hint, summary, chains });
     }
 
     /// <summary>Logs per correlation id. A long text already shown (compared uncut) is replaced by a pointer to that log.</summary>
@@ -138,7 +139,7 @@ public static class PluginTools
     private static string? SameAs(Dictionary<string, int> shown, string? text, int number) =>
         text is null || text.Length < 100 || shown.TryAdd(text, number) ? null : $"same as log {shown[text]}";
 
-    [McpServerTool(Name = "d365_list_plugin_steps", ReadOnly = true), Description("List registered plug-in / webhook steps (sdkmessageprocessingstep) with their message, table, stage, mode, rank, filtering attributes, plug-in type and images, sorted in execution order, plus plug-in assembly versions (in assemblies, or on the step when an assembly has several) and when each step was last modified. Only exceptions are spelled out: a step is enabled and server-only unless it says otherwise, and its name is left out when it is the default 'type: message of table'. Answers 'why did (or didn't) my logic fire' and, with environment, 'is my latest DLL in stg'. stepId matches pluginstepid in d365_plugin_trace_logs. Does not cover Power Automate flows or classic workflows. Never returns step configuration.")]
+    [McpServerTool(Name = "d365_list_plugin_steps", ReadOnly = true), Description("List registered plug-in / webhook steps (sdkmessageprocessingstep) with their message, table, stage, mode, rank, filtering attributes, plug-in type and images, sorted in execution order, plus plug-in assembly versions (in assemblies, or on the step when an assembly has several) and when each step was last modified. Only exceptions are spelled out: a step is enabled and server-only unless it says otherwise, and its name is left out when it is the default 'type: message of table'. Answers 'why did (or didn't) my logic fire', with column 'what fires when this column changes' and, with environment, 'is my latest DLL in stg'. stepId matches pluginstepid in d365_plugin_trace_logs. Does not cover Power Automate flows or classic workflows. Never returns step configuration.")]
     public static string ListPluginSteps(
         [Description("Optional table logical name, e.g. 'md_offer'.")] string? table = null,
         [Description("Optional message name, e.g. 'Create', 'Update', 'Delete'.")] string? message = null,
@@ -146,8 +147,14 @@ public static class PluginTools
         [Description("Include disabled steps. Default false.")] bool includeDisabled = false,
         [Description("Include Microsoft/system steps (internal stages, Microsoft.* assemblies). Default false.")] bool includeSystem = false,
         [Description("Maximum steps to return (1-1000). Default 200 with a table, message or type filter, otherwise 50.")] int? maxRows = null,
-        [Description("Optional environment name (see d365_list_environments) to read from instead of the session's active one. Does not switch the session.")] string? environment = null)
+        [Description("Optional environment name (see d365_list_environments) to read from instead of the session's active one. Does not switch the session.")] string? environment = null,
+        [Description("Optional column logical name, needs table: only Update steps that run when this column is in the update: their filtering attributes name it, name the primary key (part of every update), or are empty ('all').")] string? column = null)
     {
+        column = string.IsNullOrWhiteSpace(column) ? null : column.Trim().ToLowerInvariant();
+        if (column is not null && string.IsNullOrWhiteSpace(table))
+        {
+            throw new ArgumentException("column needs table, e.g. table 'md_unit' with column 'statuscode'.");
+        }
         var (_, client) = DataverseConnection.Resolve(environment);
         var filtered = !string.IsNullOrWhiteSpace($"{table}{message}{typeNameContains}");
         var rowCap = Math.Clamp(maxRows ?? (filtered ? 200 : 50), 1, 1000);
@@ -176,21 +183,41 @@ public static class PluginTools
         {
             var tableFilter = new XElement("filter", new XAttribute("type", "or"),
                 Condition("primaryobjecttypecode", "eq", ObjectTypeCode(client, table), entityName: "f"));
-            if (!string.IsNullOrWhiteSpace(message))
+            if (!string.IsNullOrWhiteSpace(message) || column is not null)
             {
                 // A step registered for every table (no filter, or type 'none') fires on this table too. Only with a
-                // message: without one these are mostly global custom messages and would bury the table's own steps.
+                // message or column: without one these are mostly global custom messages and would bury the table's own steps.
                 tableFilter.Add(Condition("primaryobjecttypecode", "null", entityName: "f"));
                 tableFilter.Add(Condition("primaryobjecttypecode", "eq", "0", entityName: "f"));
             }
             filter.Add(tableFilter);
+        }
+        string? primaryId = null;
+        if (column is not null)
+        {
+            // A misspelled column would otherwise look like "only the unfiltered steps fire".
+            var attributes = DataTools.GetAttributes(client, table!, refresh: true);
+            if (!attributes.ContainsKey(column))
+            {
+                throw new ArgumentException($"Column '{column}' does not exist on table '{table}'. Use d365_get_table to inspect its columns.");
+            }
+            primaryId = attributes.Values.FirstOrDefault(a => a.IsPrimaryId == true)?.LogicalName;
+            // Create and Delete steps can store filtering attributes too, but never run on an update.
+            filter.Add(new XElement("condition", new XAttribute("entityname", "m"), new XAttribute("attribute", "name"), new XAttribute("operator", "in"),
+                new XElement("value", "Update"), new XElement("value", "UpdateMultiple"), new XElement("value", "OnExternalUpdated")));
+            // 'like' also finds longer names (md_price in md_priceperuom); FiresOn sorts those out below.
+            filter.Add(new XElement("filter", new XAttribute("type", "or"),
+                Condition("filteringattributes", "like", $"%{column}%"),
+                Condition("filteringattributes", "like", $"%{primaryId}%"),
+                Condition("filteringattributes", "null"),
+                Condition("filteringattributes", "eq", "")));
         }
         if (!string.IsNullOrWhiteSpace(typeNameContains))
         {
             filter.Add(Condition("typename", "like", $"%{typeNameContains}%", entityName: "t"));
         }
 
-        var fetch = new XElement("fetch", new XAttribute("count", rowCap),
+        var fetch = new XElement("fetch", new XAttribute("count", column is null ? rowCap : 1000),
             new XElement("entity", new XAttribute("name", "sdkmessageprocessingstep"),
                 Attributes("sdkmessageprocessingstepid", "name", "stage", "mode", "rank", "filteringattributes",
                     "statecode", "supporteddeployment", "asyncautodelete", "impersonatinguserid", "modifiedon"),
@@ -200,7 +227,8 @@ public static class PluginTools
                 Link("plugintype", "plugintypeid", "eventhandler", "t", outer: true, "typename", "assemblyname", "version"),
                 filter));
         var result = client.RetrieveMultiple(new FetchExpression(fetch.ToString(SaveOptions.DisableFormatting)));
-        var steps = result.Entities;
+        var matches = result.Entities.Where(s => column is null || FiresOn(Str(s, "filteringattributes"), column, primaryId)).ToList();
+        var steps = matches.Take(rowCap).ToList();
 
         var images = new Dictionary<Guid, List<string>>();
         foreach (var batch in steps.Select(s => s.Id).Chunk(200))
@@ -225,11 +253,17 @@ public static class PluginTools
         var hint = steps.Count == 0
             ? $"No {(includeDisabled ? "" : "enabled ")}{(includeSystem ? "" : "non-Microsoft ")}steps match."
                 + (includeDisabled ? "" : " Try includeDisabled=true.")
-                + (table is not null && message is null ? " Steps registered for every table are listed only when message is given." : "")
+                + (table is not null && message is null && column is null ? " Steps registered for every table are listed only when message is given." : "")
             : null;
         var (assemblies, rows) = StepRows(steps, images);
-        return Json(new { count = rows.Count, moreRecords = result.MoreRecords, hint, assemblies, steps = rows });
+        return Json(new { count = rows.Count, moreRecords = result.MoreRecords || matches.Count > steps.Count, hint, assemblies, steps = rows });
     }
+
+    /// <summary>Whether an Update step with these filtering attributes runs when <paramref name="column"/> is in the update.</summary>
+    internal static bool FiresOn(string? filteringAttributes, string column, string? primaryId) =>
+        string.IsNullOrWhiteSpace(filteringAttributes)
+        || filteringAttributes.Split(',', StringSplitOptions.TrimEntries).Any(a =>
+            a.Equals(column, StringComparison.OrdinalIgnoreCase) || a.Equals(primaryId, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>"PreImage a (name: account): name,statuscode". The alias is what plug-in code uses to read the image.</summary>
     internal static string ImageLine(Entity image)
@@ -309,13 +343,13 @@ public static class PluginTools
         [Description("Also include jobs that are Waiting (suspended after an error or waiting to retry). Default true.")] bool includeWaiting = true,
         [Description("Maximum jobs to return (1-100). Default 20.")] int top = 20,
         [Description("Characters kept per error message. Default 1500.")] int maxChars = 1500,
-        [Description("Optional environment name (see d365_list_environments) to read from instead of the session's active one. Does not switch the session.")] string? environment = null)
+        [Description("Optional environment name (see d365_list_environments) to read from instead of the session's active one. Does not switch the session.")] string? environment = null,
+        [Description("Optional exact start time instead of sinceMinutes: ISO 8601, UTC unless it has an offset, e.g. '2026-12-29T14:05Z' or '2026-12-29T09:05-05:00'. Results are the newest first, so raise top when starting far back.")] string? since = null)
     {
+        var start = StartTime(since, Math.Clamp(sinceMinutes, 1, 10080));
         var (_, client) = DataverseConnection.Resolve(environment);
-        sinceMinutes = Math.Clamp(sinceMinutes, 1, 10080);
         top = Math.Clamp(top, 1, 100);
         maxChars = Math.Clamp(maxChars, 200, 10000);
-        var since = DateTime.UtcNow.AddMinutes(-sinceMinutes);
 
         // statuscode 31 = Failed, 10 = Waiting (statecode Suspended).
         var status = new XElement("condition", new XAttribute("attribute", "statuscode"), new XAttribute("operator", "in"),
@@ -324,7 +358,7 @@ public static class PluginTools
         {
             status.Add(new XElement("value", 10));
         }
-        var filter = new XElement("filter", Condition("createdon", "ge", since.ToString("o")), status);
+        var filter = new XElement("filter", Condition("createdon", "ge", start.ToString("o")), status);
         if (!string.IsNullOrWhiteSpace(nameContains))
         {
             filter.Add(Condition("name", "like", $"%{nameContains}%"));
@@ -343,9 +377,9 @@ public static class PluginTools
         var jobs = client.RetrieveMultiple(new FetchExpression(fetch.ToString(SaveOptions.DisableFormatting))).Entities;
 
         var hint = jobs.Count == 0
-            ? $"No failed{(includeWaiting ? " or waiting" : "")} system jobs in the last {sinceMinutes} minutes for this filter. Users without organization-wide read on System Jobs see only jobs they own."
+            ? $"No failed{(includeWaiting ? " or waiting" : "")} system jobs since {start:u} for this filter. Users without organization-wide read on System Jobs see only jobs they own."
             : null;
-        return Json(new { since, count = jobs.Count, hint, groups = JobGroups(jobs, maxChars) });
+        return Json(new { since = start, count = jobs.Count, hint, groups = JobGroups(jobs, maxChars) });
     }
 
     /// <summary>One entry per identical failure (compared uncut), with a short row per job.</summary>
@@ -377,6 +411,24 @@ public static class PluginTools
             })
         })
         .ToList();
+
+    /// <summary><paramref name="since"/> as UTC when given, else <paramref name="minutes"/> ago (FetchXML has no last-x-minutes operator).</summary>
+    internal static DateTime StartTime(string? since, int minutes)
+    {
+        if (string.IsNullOrWhiteSpace(since))
+        {
+            return DateTime.UtcNow.AddMinutes(-minutes);
+        }
+        // Year first: "05/06/2026" would silently be read as May 6.
+        if (!Regex.IsMatch(since.Trim(), @"^\d{4}-\d{2}-\d{2}")
+            || !DateTimeOffset.TryParse(since, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed))
+        {
+            throw new ArgumentException($"since '{since}' is not an ISO 8601 time, e.g. '2026-12-29T14:05Z'.");
+        }
+        return parsed.UtcDateTime <= DateTime.UtcNow
+            ? parsed.UtcDateTime
+            : throw new ArgumentException($"since '{since}' is in the future; it is now {DateTime.UtcNow:u}. Add an offset if you meant local time.");
+    }
 
     // Value of the organization's plugintracelogsetting (Off / Exception / All), or "unknown" if unreadable.
     private static string TraceSetting(Microsoft.PowerPlatform.Dataverse.Client.ServiceClient client)

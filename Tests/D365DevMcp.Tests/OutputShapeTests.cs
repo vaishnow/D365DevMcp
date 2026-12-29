@@ -146,6 +146,86 @@ public class OutputShapeTests
         Assert.Equal(["name", "owneridname"], Get("NAME", true).GetProperty("columns").EnumerateArray().Select(c => c.GetProperty("logicalName").GetString()));
     }
 
+    private static OneToManyRelationshipMetadata Link(string schema, string child, string column, string parent, string? childNav = null, bool custom = true) => new()
+    {
+        SchemaName = schema, ReferencingEntity = child, ReferencingAttribute = column, ReferencedEntity = parent,
+        ReferencingEntityNavigationPropertyName = childNav ?? column, ReferencedEntityNavigationPropertyName = schema, IsCustomRelationship = custom
+    };
+
+    private static JsonElement Relationships(string table, string? filter = null, bool full = false,
+        OneToManyRelationshipMetadata[]? manyToOne = null, OneToManyRelationshipMetadata[]? oneToMany = null, ManyToManyRelationshipMetadata[]? manyToMany = null)
+    {
+        var e = new EntityMetadata { LogicalName = table };
+        With(e, nameof(e.Attributes), new AttributeMetadata[] { new StringAttributeMetadata { LogicalName = "name" } });
+        With(e, nameof(e.ManyToOneRelationships), manyToOne ?? []);
+        With(e, nameof(e.OneToManyRelationships), oneToMany ?? []);
+        With(e, nameof(e.ManyToManyRelationships), manyToMany ?? []);
+        var result = JsonDocument.Parse(Json(MetadataTools.TableResult(e, filter, full, relationships: true))).RootElement;
+        Assert.False(result.TryGetProperty("columns", out _));
+        return result.GetProperty("relationships");
+    }
+
+    [Fact]
+    public void Relationships_name_both_ends_and_count_the_system_ones()
+    {
+        OneToManyRelationshipMetadata[] parents = [Link("md_a", "md_unit", "md_ownerid", "account", "md_OwnerId"), Link("lk_createdby", "md_unit", "createdby", "systemuser", custom: false)];
+        OneToManyRelationshipMetadata[] children = [Link("md_b", "md_notice", "md_unitid", "md_unit")];
+
+        var links = Relationships("md_unit", manyToOne: parents, oneToMany: children);
+        Assert.Equal("""{"md_a":"md_ownerid -> account nav=md_OwnerId"}""", links.GetProperty("manyToOne").GetRawText());
+        Assert.Equal("""{"md_b":"md_notice.md_unitid"}""", links.GetProperty("oneToMany").GetRawText());
+        Assert.Equal(1, links.GetProperty("systemOmitted").GetInt32());
+
+        Assert.Equal("""{"lk_createdby":"createdby -> systemuser"}""", Relationships("md_unit", "SYSTEMUSER", manyToOne: parents).GetProperty("manyToOne").GetRawText());
+        Assert.Equal(2, Relationships("md_unit", full: true, manyToOne: parents).GetProperty("manyToOne").EnumerateObject().Count());
+        // The filter searches names, not the words of the line.
+        Assert.Equal("{}", Relationships("md_unit", "nav", manyToOne: parents).GetProperty("manyToOne").GetRawText());
+    }
+
+    [Theory]
+    [InlineData("lead", "account via lead_account(leadid, accountid) nav=leadSide")]
+    [InlineData("account", "lead via lead_account(accountid, leadid) nav=accountSide")]
+    [InlineData("lead_account", "lead and account via lead_account(leadid, accountid)")]
+    public void Many_to_many_is_described_from_the_side_of_the_table(string table, string expected) =>
+        Assert.Equal(expected, Relationships(table, manyToMany:
+        [
+            new()
+            {
+                SchemaName = "Lead_Account", IntersectEntityName = "lead_account", IsCustomRelationship = true,
+                Entity1LogicalName = "lead", Entity1IntersectAttribute = "leadid", Entity1NavigationPropertyName = "leadSide",
+                Entity2LogicalName = "account", Entity2IntersectAttribute = "accountid", Entity2NavigationPropertyName = "accountSide"
+            }
+        ]).GetProperty("manyToMany").GetProperty("Lead_Account").GetString());
+
+    [Theory]
+    [InlineData("unit", "lead", 0)] // the table being read is not a match
+    [InlineData("lead", "lead", 1)]
+    [InlineData("unit", "md_unit", 1)] // linked to itself
+    public void Many_to_many_filter_searches_the_other_table(string filter, string other, int expected) =>
+        Assert.Equal(expected, Relationships("md_unit", filter, manyToMany:
+        [
+            new() { SchemaName = "md_a_b", IntersectEntityName = "md_a_b", IsCustomRelationship = true, Entity1LogicalName = "md_unit", Entity2LogicalName = other }
+        ]).GetProperty("manyToMany").EnumerateObject().Count());
+
+    [Fact]
+    public void Relationships_over_the_limit_are_counted()
+    {
+        var links = Relationships("systemuser", oneToMany: Enumerable.Range(0, 205).Select(i => Link($"md_{i:000}", "md_x", "md_userid", "systemuser")).ToArray());
+        Assert.Equal(200, links.GetProperty("oneToMany").EnumerateObject().Count());
+        Assert.StartsWith("5 ", links.GetProperty("overLimitOmitted").GetString());
+    }
+
+    [Fact]
+    public void Alternate_keys_show_columns_and_status_only_when_there_are_any()
+    {
+        var table = With(new EntityMetadata { LogicalName = "account" }, nameof(EntityMetadata.Attributes), Array.Empty<AttributeMetadata>());
+        Assert.False(JsonDocument.Parse(Json(MetadataTools.TableResult(table, null, false))).RootElement.TryGetProperty("keys", out _));
+
+        var key = With(new EntityKeyMetadata { LogicalName = "md_key", KeyAttributes = ["name", "telephone1"] }, nameof(EntityKeyMetadata.EntityKeyIndexStatus), EntityKeyIndexStatus.Failed);
+        With(table, nameof(EntityMetadata.Keys), new[] { key });
+        Assert.Equal("""{"md_key":"name, telephone1 | Failed"}""", JsonDocument.Parse(Json(MetadataTools.TableResult(table, null, false))).RootElement.GetProperty("keys").GetRawText());
+    }
+
     [Fact]
     public void Image_columns_are_not_helper_columns()
     {

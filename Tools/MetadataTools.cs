@@ -44,24 +44,26 @@ public static class MetadataTools
         return Json(new { count = tables.Count, moreRecords = matches.Count > tables.Count, total = matches.Count, tables });
     }
 
-    [McpServerTool(Name = "d365_get_table", ReadOnly = true), Description("Get one Dataverse table with its columns, one line each: 'Type(lookup targets) level | Display Name'. Level: system-required (enforced by Dataverse), required (enforced by apps only), recommended; none shown means optional. Helper columns that only repeat another column (such as ...name of a lookup) are left out and counted. Use filter on wide tables, and d365_get_column for one column's options, limits and flags.")]
+    [McpServerTool(Name = "d365_get_table", ReadOnly = true), Description("Get one Dataverse table with its columns, one line each: 'Type(lookup targets) level | Display Name'. Level: system-required (enforced by Dataverse), required (enforced by apps only), recommended; none shown means optional. Helper columns that only repeat another column (such as ...name of a lookup) are left out and counted. Use filter on wide tables, and d365_get_column for one column's options, limits and flags. Alternate keys are listed when the table has any, with their columns and index status (only Active ones work). objectTypeCode of a custom table differs between environments. relationships=true returns the relationships instead of the columns, by schema name: manyToOne 'lookup column -> table', oneToMany 'child table.its lookup column', manyToMany 'other table via intersect table(own id column, other id column)'. nav= is the Web API navigation property (case-sensitive), shown only when it differs from the lookup column (manyToOne) or the schema name (the others). An intersect table shows 'table and table via ...' without nav=: read one of those two tables for it.")]
     public static string GetTable(
         [Description("Logical name of the table, e.g. 'account' or 'new_project'.")] string logicalName,
-        [Description("Optional case-insensitive substring of the column's logical or display name.")] string? filter = null,
-        [Description("Return each column as an object with all flags, helper columns included. Default false.")] bool full = false,
+        [Description("Optional case-insensitive substring of the column's logical or display name; with relationships=true, of the schema name, other table, lookup column or intersect table.")] string? filter = null,
+        [Description("Return each column as an object with all flags, helper columns included; with relationships=true, include the built-in relationships. Without filter or full these are only counted in systemOmitted, and they are not just owner, created by and activities but also business links such as contact to account. Default false.")] bool full = false,
+        [Description("Return relationships instead of columns. Default false.")] bool relationships = false,
         [Description("Optional environment name (see d365_list_environments) to read from instead of the session's active one. Does not switch the session.")] string? environment = null)
     {
         var (_, client) = DataverseConnection.Resolve(environment);
         var resp = (RetrieveEntityResponse)client.Execute(new RetrieveEntityRequest
         {
             LogicalName = logicalName,
-            EntityFilters = EntityFilters.Entity | EntityFilters.Attributes,
+            // Dataverse returns the alternate keys only together with the attributes.
+            EntityFilters = EntityFilters.Entity | EntityFilters.Attributes | (relationships ? EntityFilters.Relationships : 0),
             RetrieveAsIfPublished = true
         });
-        return Json(TableResult(resp.EntityMetadata, filter, full));
+        return Json(TableResult(resp.EntityMetadata, filter, full, relationships));
     }
 
-    internal static object TableResult(EntityMetadata e, string? filter, bool full)
+    internal static object TableResult(EntityMetadata e, string? filter, bool full, bool relationships = false)
     {
         var attributes = e.Attributes
             .Where(a => string.IsNullOrWhiteSpace(filter)
@@ -79,10 +81,16 @@ public static class MetadataTools
             isCustom = e.IsCustomEntity == true,
             primaryIdAttribute = e.PrimaryIdAttribute,
             primaryNameAttribute = e.PrimaryNameAttribute,
+            entitySetName = e.EntitySetName,
+            objectTypeCode = e.ObjectTypeCode,
+            keys = e.Keys is { Length: > 0 }
+                ? e.Keys.ToDictionary(k => k.LogicalName, k => $"{string.Join(", ", k.KeyAttributes)} | {k.EntityKeyIndexStatus}")
+                : null,
+            relationships = relationships ? Relationships(e, filter, full) : null,
             totalColumns = e.Attributes.Length,
-            columnCount = shown.Count,
-            helperColumnsOmitted = attributes.Count > shown.Count ? attributes.Count - shown.Count : (int?)null,
-            columns = full
+            columnCount = relationships ? (int?)null : shown.Count,
+            helperColumnsOmitted = !relationships && attributes.Count > shown.Count ? attributes.Count - shown.Count : (int?)null,
+            columns = relationships ? null : full
                 ? (object)shown.Select(a => new
                 {
                     logicalName = a.LogicalName,
@@ -97,6 +105,55 @@ public static class MetadataTools
                 : shown.ToDictionary(a => a.LogicalName, ColumnLine)
         };
     }
+
+    private const int MaxRelationships = 200;
+
+    private static object Relationships(EntityMetadata e, string? filter, bool full)
+    {
+        var (system, overLimit) = (0, 0);
+        Dictionary<string, string> Lines<T>(T[] all, Func<T, string?[]> names, Func<T, string> line) where T : RelationshipMetadataBase
+        {
+            var matches = all.Where(r => string.IsNullOrWhiteSpace(filter)
+                || names(r).Append(r.SchemaName).Any(n => n?.Contains(filter, StringComparison.OrdinalIgnoreCase) == true)).ToList();
+            var shown = full || !string.IsNullOrWhiteSpace(filter) ? matches : matches.Where(r => r.IsCustomRelationship == true).ToList();
+            system += matches.Count - shown.Count;
+            overLimit += Math.Max(shown.Count - MaxRelationships, 0);
+            return shown.OrderByDescending(r => r.IsCustomRelationship == true).ThenBy(r => r.SchemaName).Take(MaxRelationships)
+                .ToDictionary(r => r.SchemaName, line);
+        }
+
+        var manyToOne = Lines(e.ManyToOneRelationships, r => [r.ReferencedEntity, r.ReferencingAttribute], r =>
+            $"{r.ReferencingAttribute} -> {r.ReferencedEntity}{Nav(r.ReferencingEntityNavigationPropertyName, r.ReferencingAttribute)}");
+        var oneToMany = Lines(e.OneToManyRelationships, r => [r.ReferencingEntity, r.ReferencingAttribute], r =>
+            $"{r.ReferencingEntity}.{r.ReferencingAttribute}{Nav(r.ReferencedEntityNavigationPropertyName, r.SchemaName)}");
+        var manyToMany = Lines(e.ManyToManyRelationships, r => r.Entity1LogicalName == r.Entity2LogicalName
+                ? [r.Entity1LogicalName, r.IntersectEntityName]
+                : [.. new[] { r.Entity1LogicalName, r.Entity2LogicalName }.Where(t => t != e.LogicalName), r.IntersectEntityName],
+            r => ManyToManyLine(e.LogicalName, r));
+        return new
+        {
+            manyToOne,
+            oneToMany,
+            manyToMany,
+            systemOmitted = system > 0 ? system : (int?)null,
+            overLimitOmitted = overLimit > 0 ? $"{overLimit} (at most {MaxRelationships} per kind; use filter)" : null
+        };
+    }
+
+    private static string ManyToManyLine(string table, ManyToManyRelationshipMetadata r)
+    {
+        if (r.Entity1LogicalName == table)
+        {
+            // shortcut: a table linked to itself shows one navigation property, print both if a real one ever has two names.
+            return $"{r.Entity2LogicalName} via {r.IntersectEntityName}({r.Entity1IntersectAttribute}, {r.Entity2IntersectAttribute}){Nav(r.Entity1NavigationPropertyName, r.SchemaName)}";
+        }
+        // An intersect table lists its own relationship, which is between two other tables.
+        return r.Entity2LogicalName == table
+            ? $"{r.Entity1LogicalName} via {r.IntersectEntityName}({r.Entity2IntersectAttribute}, {r.Entity1IntersectAttribute}){Nav(r.Entity2NavigationPropertyName, r.SchemaName)}"
+            : $"{r.Entity1LogicalName} and {r.Entity2LogicalName} via {r.IntersectEntityName}({r.Entity1IntersectAttribute}, {r.Entity2IntersectAttribute})";
+    }
+
+    private static string Nav(string? name, string expected) => string.IsNullOrEmpty(name) || name == expected ? "" : $" nav={name}";
 
     // AttributeOf marks columns that belong to another one (lookup and choice names, image urls). An image column points
     // at its own id column, but it is the one people add to the table.

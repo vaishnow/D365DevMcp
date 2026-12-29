@@ -37,8 +37,8 @@ builder.Services
     .AddMcpServer(options => options.ServerInstructions =
         $"Dataverse environments: {string.Join(", ", DataverseConnection.Environments.Keys)} (default '{DataverseConnection.Active}'). " +
         (WriteGuard.ReadOnly ? "Read-only session. " : "") +
-        "Prefer d365_* for plug-in trace logs, plug-in steps, system jobs, record change history (audit), columns, option values, ribbon button rules and web resource scripts; pass 'environment' to query another environment without switching. " +
-        "Relationships and form XML are out of scope here.")
+        "Prefer d365_* for plug-in trace logs, plug-in steps, system jobs, record change history (audit), columns, relationships, alternate keys, option values, ribbon button rules and web resource scripts; pass 'environment' to query another environment without switching. " +
+        "Form XML is out of scope here.")
     .WithStdioServerTransport()
     .WithToolsFromAssembly()
     .WithRequestFilters(filters =>

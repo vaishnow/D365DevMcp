@@ -525,7 +525,7 @@ public static class PluginTools
     private static string? FirstLine(string? text) =>
         text?.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
 
-    private static string? Head(string? text, int max) =>
+    internal static string? Head(string? text, int max) =>
         text is null || text.Length <= max ? text : text[..max] + " ...(truncated)";
 
     private static string? Tail(string? text, int max) =>

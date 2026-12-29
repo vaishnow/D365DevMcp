@@ -235,7 +235,7 @@ public static class DataTools
             "Pass {\"logicalName\":\"<table>\",\"id\":\"<guid>\"} to disambiguate.");
     }
 
-    private static Guid ParseId(string id) =>
+    internal static Guid ParseId(string id) =>
         Guid.TryParse(id, out var guid)
             ? guid
             : throw new ArgumentException($"'{id}' is not a valid record GUID.");
@@ -298,7 +298,7 @@ public static class DataTools
         label is null ? Flatten(value) : new { value = Flatten(value), label };
 
     /// <summary>Keeps the label only where it says something the value does not.</summary>
-    private static object? Compact(object? value, string? label) => value switch
+    internal static object? Compact(object? value, string? label) => value switch
     {
         AliasedValue aliased => Compact(aliased.Value, label),
         EntityReference reference => Flatten(reference),

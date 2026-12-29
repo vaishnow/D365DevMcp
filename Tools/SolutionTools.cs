@@ -12,35 +12,51 @@ namespace D365DevMcp.Tools;
 [McpServerToolType]
 public static class SolutionTools
 {
-    [McpServerTool(Name = "d365_list_solutions", ReadOnly = true), Description("List visible solutions in the environment. Returns unique name, friendly name, version, and managed flag.")]
+    [McpServerTool(Name = "d365_list_solutions", ReadOnly = true), Description("List visible solutions with unique name, friendly name (when different), version and isManaged (only when true). Without a filter only unmanaged solutions are listed and managedOmitted counts the rest; with a filter managed ones are included.")]
     public static string ListSolutions(
-        [Description("If true, list only unmanaged solutions. Default false.")] bool unmanagedOnly = false)
+        [Description("Optional case-insensitive substring of the unique or friendly name.")] string? filter = null,
+        [Description("true: unmanaged only; false: all. Default: true without a filter, false with one.")] bool? unmanagedOnly = null,
+        [Description("Optional environment name (see d365_list_environments) to read from instead of the session's active one. Does not switch the session.")] string? environment = null)
     {
-        var client = DataverseConnection.Current;
+        var (name, client) = DataverseConnection.Resolve(environment);
         var query = new QueryExpression("solution")
         {
             ColumnSet = new ColumnSet("uniquename", "friendlyname", "version", "ismanaged"),
             Criteria = new FilterExpression()
         };
         query.Criteria.AddCondition("isvisible", ConditionOperator.Equal, true);
-        if (unmanagedOnly)
-        {
-            query.Criteria.AddCondition("ismanaged", ConditionOperator.Equal, false);
-        }
+        return Json(SolutionList(name, client.RetrieveMultiple(query).Entities, filter, unmanagedOnly));
+    }
 
-        var result = client.RetrieveMultiple(query);
-        var solutions = result.Entities
-            .Select(e => new
-            {
-                uniqueName = e.GetAttributeValue<string>("uniquename"),
-                friendlyName = e.GetAttributeValue<string>("friendlyname"),
-                version = e.GetAttributeValue<string>("version"),
-                isManaged = e.GetAttributeValue<bool>("ismanaged")
-            })
-            .OrderBy(s => s.uniqueName)
+    internal static object SolutionList(string environment, IEnumerable<Entity> all, string? filter, bool? unmanagedOnly)
+    {
+        var hasFilter = !string.IsNullOrWhiteSpace(filter);
+        var matches = all
+            .Select(e => (
+                Unique: e.GetAttributeValue<string>("uniquename"),
+                Friendly: e.GetAttributeValue<string>("friendlyname"),
+                Version: e.GetAttributeValue<string>("version"),
+                Managed: e.GetAttributeValue<bool>("ismanaged")))
+            .Where(s => !hasFilter
+                || (s.Unique?.Contains(filter!, StringComparison.OrdinalIgnoreCase) ?? false)
+                || (s.Friendly?.Contains(filter!, StringComparison.OrdinalIgnoreCase) ?? false))
+            .OrderBy(s => s.Unique)
             .ToList();
+        var shown = unmanagedOnly ?? !hasFilter ? matches.Where(s => !s.Managed).ToList() : matches;
 
-        return Json(new { count = solutions.Count, solutions });
+        return new
+        {
+            environment,
+            count = shown.Count,
+            managedOmitted = matches.Count > shown.Count ? matches.Count - shown.Count : (int?)null,
+            solutions = shown.Select(s => new
+            {
+                uniqueName = s.Unique,
+                friendlyName = s.Friendly == s.Unique ? null : s.Friendly,
+                version = s.Version,
+                isManaged = s.Managed ? true : (bool?)null
+            })
+        };
     }
 
     [McpServerTool(Name = "d365_export_solution", Destructive = false, Idempotent = true), Description("Export a solution as a .zip into the configured export directory (DATAVERSE_EXPORT_DIR; defaults to %LOCALAPPDATA%\\d365-developers-mcp\\exports). Returns the full path written.")]

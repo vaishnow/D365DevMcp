@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Reflection;
 using Microsoft.Crm.Sdk.Messages;
 using Microsoft.Xrm.Sdk.Query;
 using ModelContextProtocol.Server;
@@ -10,7 +11,7 @@ namespace D365DevMcp.Tools;
 [McpServerToolType]
 public static class DiagnosticsTools
 {
-    [McpServerTool(Name = "d365_whoami", ReadOnly = true), Description("Confirm who and where you are connected as before making changes. Returns the signed-in user (id, name, login), the connected environment (org name, url, id), and the current write-guard status (read-only mode, whether the environment looks like production, and whether writes are currently allowed).")]
+    [McpServerTool(Name = "d365_whoami", ReadOnly = true), Description("Confirm who and where you are connected as before making changes. Returns the signed-in user (id, name, login), the connected environment (org name, url, id), and the current write-guard status (read-only mode, whether the environment looks like production, and whether writes are currently allowed), plus the running server build (version, exe path).")]
     public static string WhoAmI()
     {
         var client = DataverseConnection.Current;
@@ -63,6 +64,11 @@ public static class DiagnosticsTools
                 writesAllowed = WriteGuard.WritesAllowed(env, host),
                 requiredPrefix = WriteGuard.RequiredPrefix,
                 solutionRequired = WriteGuard.SolutionRequired
+            },
+            server = new
+            {
+                version = typeof(DiagnosticsTools).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion,
+                path = Environment.ProcessPath
             }
         });
     }

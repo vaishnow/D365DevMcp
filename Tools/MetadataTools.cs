@@ -11,7 +11,7 @@ namespace D365DevMcp.Tools;
 [McpServerToolType]
 public static class MetadataTools
 {
-    [McpServerTool(Name = "d365_list_tables", ReadOnly = true), Description("List Dataverse tables (entities), optionally filtered by a name substring. Returns logical name, display name and custom flag, sorted by logical name; use d365_get_table for one table's details.")]
+    [McpServerTool(Name = "d365_list_tables", ReadOnly = true), Description("List Dataverse tables (entities), optionally filtered by a name substring. Returns logical name, display name and isCustom (only when true), sorted by logical name; use d365_get_table for one table's details.")]
     public static string ListTables(
         [Description("Optional case-insensitive substring matched against logical or display name. Omit to list all tables.")] string? filter = null,
         [Description("Maximum tables to return (1-1000). Default 200.")] int maxRows = 200)
@@ -36,16 +36,18 @@ public static class MetadataTools
             {
                 logicalName = e.LogicalName,
                 displayName = LabelOf(e.DisplayName),
-                isCustom = e.IsCustomEntity == true
+                isCustom = e.IsCustomEntity == true ? true : (bool?)null
             })
             .ToList();
 
         return Json(new { count = tables.Count, moreRecords = matches.Count > tables.Count, total = matches.Count, tables });
     }
 
-    [McpServerTool(Name = "d365_get_table", ReadOnly = true), Description("Get one Dataverse table with its columns. Pass the table logical name, e.g. 'account'.")]
+    [McpServerTool(Name = "d365_get_table", ReadOnly = true), Description("Get one Dataverse table with its columns, one line each: 'Type(lookup targets) level | Display Name'. Level: system-required (enforced by Dataverse), required (enforced by apps only), recommended; none shown means optional. Helper columns that only repeat another column (such as ...name of a lookup) are left out and counted. Use filter on wide tables, and d365_get_column for one column's options, limits and flags.")]
     public static string GetTable(
-        [Description("Logical name of the table, e.g. 'account' or 'new_project'.")] string logicalName)
+        [Description("Logical name of the table, e.g. 'account' or 'new_project'.")] string logicalName,
+        [Description("Optional case-insensitive substring of the column's logical or display name.")] string? filter = null,
+        [Description("Return each column as an object with all flags, helper columns included. Default false.")] bool full = false)
     {
         var client = DataverseConnection.Current;
         var resp = (RetrieveEntityResponse)client.Execute(new RetrieveEntityRequest
@@ -54,24 +56,20 @@ public static class MetadataTools
             EntityFilters = EntityFilters.Entity | EntityFilters.Attributes,
             RetrieveAsIfPublished = true
         });
-        var e = resp.EntityMetadata;
+        return Json(TableResult(resp.EntityMetadata, filter, full));
+    }
 
-        var columns = e.Attributes
+    internal static object TableResult(EntityMetadata e, string? filter, bool full)
+    {
+        var attributes = e.Attributes
+            .Where(a => string.IsNullOrWhiteSpace(filter)
+                || a.LogicalName.Contains(filter, StringComparison.OrdinalIgnoreCase)
+                || (LabelOf(a.DisplayName)?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false))
             .OrderBy(a => a.LogicalName)
-            .Select(a => new
-            {
-                logicalName = a.LogicalName,
-                displayName = LabelOf(a.DisplayName),
-                type = a.AttributeType?.ToString(),
-                requiredLevel = a.RequiredLevel?.Value.ToString(),
-                targets = (a as LookupAttributeMetadata)?.Targets,
-                isCustom = a.IsCustomAttribute == true,
-                isPrimaryId = a.IsPrimaryId == true,
-                isPrimaryName = a.IsPrimaryName == true
-            })
             .ToList();
+        var shown = full ? attributes : attributes.Where(a => !IsHelper(a)).ToList();
 
-        return Json(new
+        return new
         {
             logicalName = e.LogicalName,
             displayName = LabelOf(e.DisplayName),
@@ -79,9 +77,41 @@ public static class MetadataTools
             isCustom = e.IsCustomEntity == true,
             primaryIdAttribute = e.PrimaryIdAttribute,
             primaryNameAttribute = e.PrimaryNameAttribute,
-            columnCount = columns.Count,
-            columns
-        });
+            totalColumns = e.Attributes.Length,
+            columnCount = shown.Count,
+            helperColumnsOmitted = attributes.Count > shown.Count ? attributes.Count - shown.Count : (int?)null,
+            columns = full
+                ? (object)shown.Select(a => new
+                {
+                    logicalName = a.LogicalName,
+                    displayName = LabelOf(a.DisplayName),
+                    type = a.AttributeType?.ToString(),
+                    requiredLevel = a.RequiredLevel?.Value.ToString(),
+                    targets = (a as LookupAttributeMetadata)?.Targets,
+                    isCustom = a.IsCustomAttribute == true,
+                    isPrimaryId = a.IsPrimaryId == true,
+                    isPrimaryName = a.IsPrimaryName == true
+                })
+                : shown.ToDictionary(a => a.LogicalName, ColumnLine)
+        };
+    }
+
+    // AttributeOf marks columns that belong to another one (lookup and choice names, image urls). An image column points
+    // at its own id column, but it is the one people add to the table.
+    internal static bool IsHelper(AttributeMetadata a) => a.AttributeOf is not null && a is not ImageAttributeMetadata;
+
+    /// <summary>"Lookup(account,contact) required | Customer". The display name comes last because it can contain anything.</summary>
+    internal static string ColumnLine(AttributeMetadata a)
+    {
+        var level = a.RequiredLevel?.Value switch
+        {
+            AttributeRequiredLevel.SystemRequired => " system-required",
+            AttributeRequiredLevel.ApplicationRequired => " required",
+            AttributeRequiredLevel.Recommended => " recommended",
+            _ => ""
+        };
+        var targets = a is LookupAttributeMetadata { Targets.Length: > 0 } lookup ? $"({string.Join(",", lookup.Targets)})" : "";
+        return $"{a.AttributeType}{targets}{level}{(LabelOf(a.DisplayName) is { } name ? $" | {name}" : "")}";
     }
 
     [McpServerTool(Name = "d365_get_column", ReadOnly = true), Description("Get full detail for one column: type, required level, security and audit flags, calculated/rollup/formula source, size limits, lookup targets, and every option value with its labels in all provisioned languages (works for global and local choices, statuscode and statecode). Use it to check a column exists or to decode an option value. Includes unpublished changes. Returns {exists:false} when the column is not on the table.")]

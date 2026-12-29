@@ -1,9 +1,18 @@
+using System.Runtime.Loader;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
 using D365DevMcp;
+
+// Load every shipped assembly now: install.ps1 can repoint bin\current while this process runs,
+// and one loaded later would then come from the new build.
+foreach (var path in ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? "").Split(Path.PathSeparator)
+    .Where(p => p.StartsWith(AppContext.BaseDirectory, StringComparison.OrdinalIgnoreCase)))
+{
+    AssemblyLoadContext.Default.LoadFromAssemblyPath(path);
+}
 
 var builder = Host.CreateApplicationBuilder(args);
 
@@ -28,7 +37,7 @@ builder.Services
     .AddMcpServer(options => options.ServerInstructions =
         $"Dataverse environments: {string.Join(", ", DataverseConnection.Environments.Keys)} (default '{DataverseConnection.Active}'). " +
         (WriteGuard.ReadOnly ? "Read-only session. " : "") +
-        "Prefer d365_* for plug-in trace logs, plug-in steps, system jobs, columns and option values; pass 'environment' to query another environment without switching. " +
+        "Prefer d365_* for plug-in trace logs, plug-in steps, system jobs, columns, option values, ribbon button rules and web resource scripts; pass 'environment' to query another environment without switching. " +
         "Audit history, relationships and form XML are out of scope here.")
     .WithStdioServerTransport()
     .WithToolsFromAssembly()

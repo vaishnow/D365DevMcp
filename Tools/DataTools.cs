@@ -17,21 +17,24 @@ namespace D365DevMcp.Tools;
 [McpServerToolType]
 public static class DataTools
 {
-    [McpServerTool(Name = "d365_fetchxml", ReadOnly = true), Description("Run a FetchXML query. Returns {count, page, moreRecords, pagingCookie, records}; each record has id, logicalName and its columns, with option sets, lookups, money, dates and booleans as {value, label}. Returns at most maxRows records (default 50, max 5000) unless the query sets its own count/top. While moreRecords is true, call again with page + 1 and the returned pagingCookie. Paging does not apply to top or aggregate queries.")]
+    [McpServerTool(Name = "d365_fetchxml", ReadOnly = true), Description("Run a FetchXML query. Returns {count, page, pageSize, moreRecords, pagingCookie, records}; each record has id (the primary key, not repeated as a column) and its non-empty columns. Choices and money are {value, label}, lookups {id, logicalName, name}. Other values are {value, label} only where the label adds something: a date without a label is UTC. Text over 2000 characters is cut with a marker, images are '(n bytes)', activity parties show role, party, address and unresolvedName. Name the columns you need: a query for all columns defaults to 10 records, others to 50. While moreRecords is true, call again with page + 1 and the returned pagingCookie. Paging does not apply to top or aggregate queries.")]
     public static string FetchXml(
         [Description("A complete FetchXML query string.")] string fetchXml,
-        [Description("Row cap (1-5000) applied when the query has no count/top of its own. Default 50.")] int maxRows = 50,
-        [Description("1-based page number for paging through results. Default 1.")] int page = 1,
+        [Description("Row cap (1-5000) applied when the query has no count/top of its own. Default 50, or 10 when the query asks for all columns.")] int? maxRows = null,
+        [Description("1-based page number for paging through results. Default 1. Keep the query and maxRows the same between pages.")] int page = 1,
         [Description("pagingCookie from the previous page's result, passed with page + 1. Faster and more reliable than page alone on large tables.")] string? pagingCookie = null,
-        [Description("Optional environment name (see d365_list_environments) to query instead of the session's active one. Does not switch the session.")] string? environment = null)
+        [Description("Optional environment name (see d365_list_environments) to query instead of the session's active one. Does not switch the session.")] string? environment = null,
+        [Description("Return everything uncut: all labels, logicalName, long text, image bytes, complete activity parties. Default false.")] bool full = false)
     {
         var (_, client) = DataverseConnection.Resolve(environment);
-        var result = client.RetrieveMultiple(new FetchExpression(PrepareFetch(fetchXml, maxRows, page, pagingCookie)));
-        var records = result.Entities.Select(ToDict).ToList();
+        var fetch = PrepareFetch(fetchXml, maxRows, page, pagingCookie);
+        var result = client.RetrieveMultiple(new FetchExpression(fetch));
+        var records = result.Entities.Select(e => ToDict(e, full)).ToList();
         return Json(new
         {
             count = records.Count,
             page,
+            pageSize = (int?)XElement.Parse(fetch).Attribute("count"),
             moreRecords = result.MoreRecords,
             pagingCookie = result.MoreRecords ? result.PagingCookie : null,
             records
@@ -39,7 +42,7 @@ public static class DataTools
     }
 
     /// <summary>Validates the query and applies the default row cap and paging attributes.</summary>
-    internal static string PrepareFetch(string fetchXml, int maxRows, int page, string? pagingCookie)
+    internal static string PrepareFetch(string fetchXml, int? maxRows, int page, string? pagingCookie)
     {
         var doc = XDocument.Parse(fetchXml);
         var fetch = doc.Root;
@@ -61,7 +64,9 @@ public static class DataTools
 
         if (fetch.Attribute("count") is null)
         {
-            fetch.SetAttributeValue("count", Math.Clamp(maxRows, 1, 5000));
+            // Without any <attribute> Dataverse returns every column, same as <all-attributes/>.
+            var allColumns = fetch.Descendants("all-attributes").Any() || !fetch.Descendants("attribute").Any();
+            fetch.SetAttributeValue("count", Math.Clamp(maxRows ?? (allColumns ? 10 : 50), 1, 5000));
         }
         if (page > 1)
         {
@@ -74,11 +79,12 @@ public static class DataTools
         return doc.ToString(SaveOptions.DisableFormatting);
     }
 
-    [McpServerTool(Name = "d365_get_record", ReadOnly = true), Description("Retrieve a single record by table logical name and id. Prefer passing specific columns — omitting them returns every column on the record.")]
+    [McpServerTool(Name = "d365_get_record", ReadOnly = true), Description("Retrieve a single record by table logical name and id. Prefer passing specific columns — omitting them returns every non-empty column on the record. Values are shaped as in d365_fetchxml.")]
     public static string GetRecord(
         [Description("Table logical name, e.g. 'account'.")] string table,
         [Description("Record GUID.")] string id,
-        [Description("Comma-separated column logical names, e.g. 'name,telephone1'. Omit to return all columns (can be large).")] string? columns = null)
+        [Description("Comma-separated column logical names, e.g. 'name,telephone1'. Omit to return all columns (can be large).")] string? columns = null,
+        [Description("Return everything uncut: all labels, logicalName, long text, image bytes, complete activity parties. Default false.")] bool full = false)
     {
         var client = DataverseConnection.Current;
         var columnSet = string.IsNullOrWhiteSpace(columns)
@@ -86,7 +92,7 @@ public static class DataTools
             : new ColumnSet(columns.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
 
         var record = client.Retrieve(table, ParseId(id), columnSet);
-        return Json(ToDict(record));
+        return Json(ToDict(record, full));
     }
 
     [McpServerTool(Name = "d365_create_record", Destructive = false, Idempotent = false), Description("Create a record. Values are converted to the correct Dataverse types using table metadata. Lookups: pass {\"logicalName\":\"account\",\"id\":\"<guid>\"} (a bare GUID string works when the lookup has a single target table). Option sets: pass the numeric value. Returns the new record id.")]
@@ -255,24 +261,73 @@ public static class DataTools
             ? guid
             : throw new ArgumentException($"Column '{column}' expects a GUID string.");
 
-    internal static Dictionary<string, object?> ToDict(Entity entity)
+    private const int MaxText = 2000;
+
+    /// <summary>One record as a dictionary. By default without repeated ids and labels; <paramref name="full"/> keeps everything.</summary>
+    internal static Dictionary<string, object?> ToDict(Entity entity, bool full = false)
     {
-        var dict = new Dictionary<string, object?>
+        var dict = new Dictionary<string, object?>();
+        // Grouped and count rows have no id.
+        if (full || entity.Id != Guid.Empty)
         {
-            ["id"] = entity.Id,
-            ["logicalName"] = entity.LogicalName
-        };
+            dict["id"] = entity.Id;
+        }
+        if (full)
+        {
+            dict["logicalName"] = entity.LogicalName;
+        }
         foreach (var attribute in entity.Attributes)
         {
-            var raw = Flatten(attribute.Value);
             // Dataverse returns a display string for option sets, lookups, money,
             // dates, and booleans. Surface it so the agent reads "Active", not 0.
-            dict[attribute.Key] = entity.FormattedValues.Contains(attribute.Key)
-                ? new { value = raw, label = entity.FormattedValues[attribute.Key] }
-                : raw;
+            var label = entity.FormattedValues.Contains(attribute.Key) ? entity.FormattedValues[attribute.Key] : null;
+            if (full)
+            {
+                dict[attribute.Key] = WithLabel(attribute.Value, label);
+            }
+            else if (entity.Id == Guid.Empty || attribute.Value is not Guid id || id != entity.Id) // the primary key column repeats id
+            {
+                dict[attribute.Key] = Compact(attribute.Value, label);
+            }
         }
         return dict;
     }
+
+    private static object? WithLabel(object? value, string? label) =>
+        label is null ? Flatten(value) : new { value = Flatten(value), label };
+
+    /// <summary>Keeps the label only where it says something the value does not.</summary>
+    private static object? Compact(object? value, string? label) => value switch
+    {
+        AliasedValue aliased => Compact(aliased.Value, label),
+        EntityReference reference => Flatten(reference),
+        OptionSetValueCollection options => new { value = options.Select(o => o.Value), label },
+        EntityCollection rows => rows.Entities.Select(r => r.LogicalName == "activityparty" ? Party(r) : ToDict(r)),
+        byte[] bytes => $"({bytes.Length} bytes)",
+        string text when text.Length > MaxText =>
+            $"{text[..MaxText]} ...(truncated, {text.Length} characters in total; full=true returns all)",
+        // Other labels matter: on "Do not allow emails", false is shown as "Allow".
+        bool flag when label == (flag ? "Yes" : "No") => flag,
+        DateTime date when label is not null && ShowsOtherTime(date, label) => date,
+        // Fiscal periods are numbers whose meaning ("Quarter 1 FY2023") is only in the label.
+        int or long or decimal or double when label is not null && !label.Any(char.IsLetter) => value,
+        _ => WithLabel(value, label)
+    };
+
+    // The label is in the user's time zone. A different clock time means the raw value is UTC and enough on its own. A
+    // date-only label can be a day off from the raw value, and an equal time can be a time-zone-independent column.
+    private static bool ShowsOtherTime(DateTime date, string label) =>
+        label.Contains(':')
+        && !label.Contains(date.ToString("H:mm", CultureInfo.InvariantCulture))
+        && !label.Contains(date.ToString("h:mm", CultureInfo.InvariantCulture));
+
+    private static object Party(Entity party) => new
+    {
+        role = party.FormattedValues.Contains("participationtypemask") ? party.FormattedValues["participationtypemask"] : null,
+        party = Flatten(party.GetAttributeValue<EntityReference>("partyid")),
+        address = party.GetAttributeValue<string>("addressused"),
+        unresolvedName = party.GetAttributeValue<string>("unresolvedpartyname")
+    };
 
     internal static object? Flatten(object? value) => value switch
     {
